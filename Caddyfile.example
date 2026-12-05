@@ -1,0 +1,55 @@
+# CryoColab 开源 Caddy 2 HTTPS 反向代理配置模板（针对机场代理 + 直连混用场景专项优化）
+#
+# 为什么推荐 VPS 本机跑 Caddy 直签证书（DNS 仅解析 / 不开 Cloudflare 橙云代理）：
+#   1. 穿透机场端口白名单：许多机场出口节点屏蔽 :9000 / :18080 等非标端口，只放行标准 80 / 443。
+#   2. 避开 CDN 人机盾误伤：机场万人共享出口 IP 极易触发 Cloudflare Turnstile / 403 拦截；
+#      域名 DNS 设为仅解析（灰色云朵）直指 VPS IP，由 Caddy 自动向 Let's Encrypt 签发和续期受信证书，零验证码拦截。
+#   3. 禁用 HTTP/3 (UDP QUIC) 广播：部分机场节点或 TUN/Fake-IP 规则对 UDP 443 丢包严重，
+#      浏览器收到 Alt-Svc: h3 后切 QUIC 会导致轮询卡顿；强制 TCP TLS 1.3 (HTTP/2 + HTTP/1.1) 最稳。
+#   4. 若暂无自有域名：可免费注册 DuckDNS（如 my-cryo.duckdns.org 指向 VPS IP），同样支持自动签发绿锁证书。
+#
+# 部署步骤（Ubuntu / Debian VPS）：
+#   1. 安装 Caddy：sudo apt update && sudo apt install -y caddy
+#   2. 复制本文件到 /etc/caddy/Caddyfile，将 cryo.example.com 替换为实际解析到本机 IP 的域名
+#   3. 在 ~/.config/systemd/user/cryo-colab-web.service 的 [Service] 中配置：
+#        Environment=CRYO_BIND_HOST=127.0.0.1
+#        Environment=CRYO_WEB_PORT=9000
+#        Environment=CRYO_ALLOWED_HOSTS=cryo.example.com
+#      重启后端：systemctl --user daemon-reload && systemctl --user restart cryo-colab-web.service
+#   4. 初始化管理员密码（首次执行，终端无回显）：cryo-colab passwd admin
+#   5. 重载 Caddy 并放行防火墙 80/443（可关闭公网 9000 端口）：
+#        sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy
+
+{
+	# 关闭 h3 (UDP 443 QUIC)，避免机场代理 UDP 转发不稳定造成偶发超时
+	servers {
+		protocols h1 h2
+	}
+}
+
+cryo.example.com {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "same-origin"
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:9000 {
+		# Caddy 默认自动注入 X-Forwarded-For / X-Forwarded-Proto: https / X-Forwarded-Host；
+		# CryoColab 识别本机反代的 X-Forwarded-Proto: https 后自动为登录会话启用 Secure Cookie，
+		# 且会话签名不绑定客户端出口 IP，机场 url-test 自动切换节点不会掉登录态。
+		flush_interval -1
+	}
+}
+
+# （可选）若应用采用 local 暴露模式（如 18080 端口 OpenAI 兼容推理接口），
+# 而机场节点封禁 18080 端口，可额外解析一个子域名经 443 HTTPS 转发（请同步在推理服务端开启 API Key 鉴权）：
+# llm.example.com {
+# 	reverse_proxy 127.0.0.1:18080 {
+# 		flush_interval -1
+# 	}
+# }

@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cryo-colab"
+version = "0.1.0"
+description = "google-colab-cli 0.7.5 封装：Notebook 导入、远端缓存构建、SSH 隧道保活与 Web 控制台"
+readme = "plan.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "CryoColab" }]
+keywords = ["colab", "notebook", "ssh-tunnel", "llama.cpp", "comfyui"]
+classifiers = [
+    "Environment :: Console",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Utilities",
+]
+# 运行时只依赖标准库；colab 本身由 uv tool install google-colab-cli 提供（该工具自身要求 3.12）。
+dependencies = []
+
+[project.optional-dependencies]
+web = ["fastapi", "uvicorn", "pydantic"]
+
+[project.scripts]
+cryo-colab = "cryo_colab.cli:main"
+
+[tool.setuptools]
+packages = ["cryo_colab"]
+py-modules = ["CryoColab"]

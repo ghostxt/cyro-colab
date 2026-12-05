@@ -1,0 +1,25 @@
+{
+  "gpu": "L4",
+  "remote_port": 8086,
+  "local_port": 8086,
+  "idle_timeout_min": 20,
+  "max_cu_cap": 5.0,
+  "mount_drive": true,
+  "drive_auth_wait_sec": 180,
+  "cache_models_to_drive": false,
+  "cache_paths": [
+    "/content/tqllm"
+  ],
+  "ready_timeout_sec": 600,
+  "work_dir": "/content/tqllm",
+  "always_cmd": "true",
+  "init_build_cmd": "apt-get install -y -qq cmake ninja-build > /dev/null 2>&1 && git clone --depth 1 https://github.com/turbo-tan/tqllm.git /content/tqllm && cd /content/tqllm && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89 -DTQLLM_MOE_ENGINES=OFF -DBUILD_TESTING=OFF && cmake --build build --target tqserve -j$(nproc)",
+  "aria2_models": [
+    "https://huggingface.co/YTan2000/Qwen3.8-27B-TQ/resolve/main/Qwen3.8-27B-TQ_S.gguf|/content/tqllm/models|Qwen3.8-27B-TQ_S.gguf",
+    "https://huggingface.co/YTan2000/Qwen3.8-27B-TQ/resolve/main/drafters/Qwen3.8-27B-DFlash2-TQ3.gguf|/content/tqllm/models|Qwen3.8-27B-DFlash2-TQ3.gguf",
+    "https://huggingface.co/YTan2000/Qwen3.8-27B-TQ/resolve/main/mtp-vocab/atx_65536.txt|/content/tqllm/models|atx_65536.txt"
+  ],
+  "start_cmd": "exec /content/tqllm/build/tqserve --model /content/tqllm/models/Qwen3.8-27B-TQ_S.gguf -md /content/tqllm/models/Qwen3.8-27B-DFlash2-TQ3.gguf --draft-vocab /content/tqllm/models/atx_65536.txt --kv tq3 --prompt-cache on --host 0.0.0.0 --port 8086 --context 131072 --max-tokens 32768 --reasoning on --temperature 0.6 --top-p 0.95 --top-k 20",
+  "expose_mode": "local",
+  "note": "Qwen3.8-27B-TQ_S + DFlash2 投机解码（128K 上下文，仅缓存编译产物，模型 HF 高速直拉）"
+}

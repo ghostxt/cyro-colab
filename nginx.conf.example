@@ -1,0 +1,90 @@
+# CryoColab Nginx 干净反向代理配置示例（含防点击劫持安全头、HSTS 与按 IP 登录限速）
+#
+# 配套 systemd 环境变量（~/.config/systemd/user/cryo-colab-web.service 的 [Service] 段）：
+#   Environment=CRYO_BIND_HOST=127.0.0.1
+#   Environment=CRYO_WEB_PORT=9000
+#   Environment=CRYO_ALLOWED_HOSTS=example.com
+#   Environment=CRYO_ROOT_PATH=/cryo
+#
+# 第一步：在 /etc/nginx/nginx.conf 的 http { ... } 块内增加按 IP 登录限速区域：
+#   limit_req_zone $binary_remote_addr zone=cryo_login:10m rate=5r/m;
+
+# ==================== 方式 A：子路径挂载（例如 https://example.com/cryo/） ====================
+# 将以下三个 location 放入现有 HTTPS server { listen 443 ssl http2; server_name example.com; ... } 块内：
+
+location = /cryo {
+    return 301 /cryo/;
+}
+
+# 登录接口独立按 IP 限速（每 IP 每分钟 5 次 + 突发 5 次，超限直接返回 429，防止爆破与密码喷洒）
+location = /cryo/api/auth/login {
+    limit_req zone=cryo_login burst=5 nodelay;
+    limit_req_status 429;
+    proxy_pass http://127.0.0.1:9000/api/auth/login;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Prefix /cryo;
+    add_header X-Frame-Options "DENY" always;
+    add_header Content-Security-Policy "frame-ancestors 'none'" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "same-origin" always;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+}
+
+location /cryo/ {
+    proxy_pass http://127.0.0.1:9000/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Prefix /cryo;
+    proxy_buffering off;
+    proxy_read_timeout 120s;
+    add_header X-Frame-Options "DENY" always;
+    add_header Content-Security-Policy "frame-ancestors 'none'" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "same-origin" always;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+}
+
+
+# ==================== 方式 B：独立子域名根路径挂载（例如 https://cryo.example.com/） ====================
+# server {
+#     listen 443 ssl http2;
+#     server_name cryo.example.com;
+#
+#     ssl_certificate     /etc/letsencrypt/live/cryo.example.com/fullchain.pem;
+#     ssl_certificate_key /etc/letsencrypt/live/cryo.example.com/privkey.pem;
+#
+#     add_header X-Frame-Options "DENY" always;
+#     add_header Content-Security-Policy "frame-ancestors 'none'" always;
+#     add_header X-Content-Type-Options "nosniff" always;
+#     add_header Referrer-Policy "same-origin" always;
+#     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+#
+#     location = /api/auth/login {
+#         limit_req zone=cryo_login burst=5 nodelay;
+#         limit_req_status 429;
+#         proxy_pass http://127.0.0.1:9000;
+#         proxy_http_version 1.1;
+#         proxy_set_header Host $http_host;
+#         proxy_set_header X-Real-IP $remote_addr;
+#         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#         proxy_set_header X-Forwarded-Proto $scheme;
+#     }
+#
+#     location / {
+#         proxy_pass http://127.0.0.1:9000;
+#         proxy_http_version 1.1;
+#         proxy_set_header Host $http_host;
+#         proxy_set_header X-Real-IP $remote_addr;
+#         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#         proxy_set_header X-Forwarded-Proto $scheme;
+#         proxy_buffering off;
+#         proxy_read_timeout 120s;
+#     }
+# }

@@ -1,0 +1,34 @@
+# Python 字节码与构建产物
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# 虚拟环境
+.venv/
+venv/
+env/
+
+# 运行期生成的应用配置与临时文件
+apps.json
+.apps_*.json
+
+# 测试与覆盖率缓存
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# 编辑器与操作系统杂项
+.DS_Store
+.idea/
+.vscode/
+*.swp
+# 本机部署脚本
+deploy.sh
+
+tmp

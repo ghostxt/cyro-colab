@@ -1,0 +1,21 @@
+{
+  "gpu": "G4",
+  "remote_port": 18080,
+  "local_port": 18080,
+  "idle_timeout_min": 30,
+  "max_cu_cap": 15.0,
+  "mount_drive": true,
+  "drive_auth_wait_sec": 180,
+  "cache_models_to_drive": false,
+  "cache_paths": [
+    "/content/llama"
+  ],
+  "ready_timeout_sec": 1200,
+  "work_dir": "/content/deepseek-colab",
+  "always_cmd": "rm -rf /content/deepseek-colab /content/vm /content/secrets && git clone --depth 1 https://github.com/leonxger/deepseek-colab.git /content/deepseek-colab && cp -r /content/deepseek-colab/vm /content/vm && (command -v gcc >/dev/null || apt-get install -y -qq gcc libc6-dev >/dev/null) && gcc -shared -fPIC -O2 -o /content/vm/libpin.so /content/vm/pin.c -ldl -lpthread && mkdir -p /content/secrets /content/res /mnt/ram /content/llama && chmod 700 /content/secrets && printf '%s' \"${DEEPSEEK_API_KEY:-sk-cryo-deepseek}\" > /content/secrets/key && VROOT=\"${CRYO_CONTENT_ROOT:-/content}\" && mv \"$VROOT/vm/build.sh\" \"$VROOT/vm/build.orig.sh\" && printf 'CRYO_BAKED_CACHE=%q\\n' \"${CACHE:-}\" > \"$VROOT/vm/cache.env\" && cat > \"$VROOT/vm/build.sh\" << 'CRYO_DS_BUILD_EOF'\n#!/bin/bash\nset -uo pipefail\nROOT=\"${CRYO_CONTENT_ROOT:-/content}\"\n[ -f \"$ROOT/vm/cache.env\" ] && . \"$ROOT/vm/cache.env\"\nCACHE_DIR=\"${CRYO_CACHE_DIR:-${CRYO_BAKED_CACHE:-}}\"\nBIN=\"$ROOT/llama/bin/llama-server\"\nFP_FILE=\"$ROOT/llama/.build_fp\"\nif command -v sha256sum >/dev/null 2>&1; then\n  FP=$(sha256sum \"$ROOT/vm/build.orig.sh\" \"$ROOT/vm/patches/\"* 2>/dev/null | sha256sum | awk '{print $1}')\nelse\n  FP=$(shasum -a 256 \"$ROOT/vm/build.orig.sh\" \"$ROOT/vm/patches/\"* 2>/dev/null | shasum -a 256 | awk '{print $1}')\nfi\nif [ -x \"$BIN\" ] && [ \"$(cat \"$FP_FILE\" 2>/dev/null || true)\" = \"$FP\" ] && LD_LIBRARY_PATH=\"$ROOT/llama/bin:/usr/lib64-nvidia:${LD_LIBRARY_PATH:-}\" \"$BIN\" --version >/dev/null 2>&1; then\n  mkdir -p \"$ROOT/res\"\n  echo \"$(date +%T) build cached ($FP)\" >> \"$ROOT/res/build.txt\"\n  exit 0\nfi\nif [ -f \"$FP_FILE\" ] && [ -n \"$CACHE_DIR\" ]; then\n  rm -f \"$CACHE_DIR/build.stamp\" 2>/dev/null || true\nfi\nrm -rf \"$ROOT/llama/bin\" \"$ROOT/src/llama.cpp\"\nbash \"$ROOT/vm/build.orig.sh\" || exit $?\nmkdir -p \"$ROOT/llama\"\nprintf '%s' \"$FP\" > \"$FP_FILE\"\nCRYO_DS_BUILD_EOF\nchmod +x \"$VROOT/vm/build.sh\"",
+  "init_build_cmd": "mkdir -p /content/res /mnt/ram /content/llama",
+  "aria2_models": [],
+  "start_cmd": "CTX=524288 UBATCH=2048 MOE_CACHE_MIB=70430 DYN=110 DMA=0 MMPROJ=1 DRAFT=1 UNCENSOR=1 WORKERS=64 bash /content/vm/boot.sh && exec tail -f /content/res/server.log /content/res/gate.log",
+  "expose_mode": "local",
+  "note": "DeepSeek V4.1 双槽长上下文推理（Drive 缓存 llama.cpp 编译产物，257GB 权重 tmpfs 直推）"
+}
