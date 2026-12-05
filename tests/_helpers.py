@@ -29,7 +29,7 @@ def valid_cfg(**overrides):
             "https://example.com/model.gguf|/content/demo|model.gguf",
         ],
         "start_cmd": "python3 app.py --port 8188",
-        "expose_mode": "local",
+        "expose_mode": "vps",
     }
     cfg.update(overrides)
     return cfg

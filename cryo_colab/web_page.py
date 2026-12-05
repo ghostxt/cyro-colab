@@ -105,17 +105,16 @@ function renderCardPortal(cPortal, endpoint, localUrl, pageHost, isRunning) {
   if (!isRunning) { cPortal.hidden = true; return; }
   cPortal.hidden = false;
   const head = document.createElement("div"), lbl = document.createElement("span"), mode = document.createElement("span");
-  head.className = "side-head"; lbl.textContent = "通道入口"; mode.textContent = endpoint.expose_mode || "local";
+  head.className = "side-head"; lbl.textContent = "通道入口"; mode.textContent = endpoint.expose_mode || "vps";
   head.append(lbl, mode); cPortal.appendChild(head);
-  if (endpoint.expose_mode === "trycloudflare") {
-    if (endpoint.public_url) { cPortal.appendChild(urlRow("公网入口 (trycloudflare.com)", endpoint.public_url)); cPortal.appendChild(urlRow("备选本地映射", localUrl)); }
-    else { cPortal.appendChild(urlRow("本地映射（公网隧道等待中）", localUrl)); }
-  } else { cPortal.appendChild(urlRow("本地 / VPS 映射", localUrl)); }
+  const pub = endpoint.public_url || endpoint.public_base_url || "";
+  if (pub) cPortal.appendChild(urlRow("HTTPS 主入口", pub));
+  else cPortal.appendChild(urlRow("本机 SSH 转发", localUrl));
 }
 function card(name, cfg, active, endpoint, idx) {
   endpoint = endpoint || {};
-  const pageHost = (window.location.hostname || "127.0.0.1"), rawLocal = endpoint.local_url || ("http://0.0.0.0:" + Number(cfg.local_port));
-  const localUrl = rawLocal.replace("0.0.0.0", pageHost), statusText = endpoint.status || "idle";
+  const pageHost = (window.location.hostname || "127.0.0.1"), localUrl = endpoint.local_url || ("http://127.0.0.1:" + Number(cfg.local_port));
+  const statusText = endpoint.status || "idle";
   const inStartup = statusText === "starting" || statusText === "waiting_drive_auth", isRunning = (active || []).indexOf(name) >= 0 || statusText === "running";
   const row = document.createElement("article"); row.dataset.app = name;
   row.className = "raid-card card-enter" + (isRunning ? " is-running" : (inStartup ? " is-starting" : (statusText === "error" ? " is-error" : "")));
@@ -126,7 +125,7 @@ function card(name, cfg, active, endpoint, idx) {
   const cName = document.createElement("div"), title = document.createElement("div"), stamp = document.createElement("span"), meta = document.createElement("span");
   cName.className = "fighter-col"; title.className = "fighter-name"; title.textContent = name;
   stamp.className = "state-stamp " + statusText; stamp.textContent = STATUS_LABELS[statusText] || statusText;
-  meta.className = "meta-inline"; meta.textContent = (cfg.gpu || "L4") + " · :" + String(cfg.local_port || cfg.remote_port || 7860) + " · " + (endpoint.expose_mode || cfg.expose_mode || "local");
+  meta.className = "meta-inline"; meta.textContent = (cfg.gpu || "L4") + " · :" + String(cfg.local_port || cfg.remote_port || 7860) + " · " + (endpoint.expose_mode || cfg.expose_mode || "vps");
   cName.append(title, stamp, meta);
   const cState = document.createElement("div"), bubble = document.createElement("div");
   cState.className = "state-col"; bubble.className = "speech-box"; bubble.textContent = cleanBubbleText(endpoint);
@@ -141,7 +140,7 @@ function card(name, cfg, active, endpoint, idx) {
   cmd.addEventListener("click", function () { copyText(cmd.dataset.cmd || "", cmdCp, "✓ 已复制"); });
   cState.appendChild(cmd);
   const cPortal = document.createElement("div"); cPortal.className = "side-block portal-col";
-  cPortal.dataset.portalKey = [isRunning ? "1" : "0", endpoint.expose_mode || "local", endpoint.public_url || "", localUrl, pageHost].join("|");
+  cPortal.dataset.portalKey = [isRunning ? "1" : "0", endpoint.expose_mode || "vps", endpoint.public_url || endpoint.public_base_url || "", localUrl, pageHost].join("|");
   renderCardPortal(cPortal, endpoint, localUrl, pageHost, isRunning);
   const cIdle = document.createElement("div"), iRow = document.createElement("div"), swWrap = document.createElement("div"), swBtn = document.createElement("button"), swKnob = document.createElement("span"), swLbl = document.createElement("span"), swSt = document.createElement("span"), mWrap = document.createElement("label"), mInp = document.createElement("input"), mUnit = document.createElement("span");
   cIdle.className = "side-block idle-col"; iRow.className = "idle-row"; swWrap.className = "idle-sw-wrap"; swBtn.type = "button"; swBtn.setAttribute("role", "switch"); swKnob.className = "sw-knob"; swBtn.appendChild(swKnob); swLbl.textContent = "闲置自动关机"; swLbl.style.cssText = "font-size:12px;font-weight:900"; swSt.className = "idle-st"; swWrap.append(swBtn, swLbl, swSt);
@@ -149,7 +148,7 @@ function card(name, cfg, active, endpoint, idx) {
   function syncIdleUi(on, mins) { cIdle.classList.toggle("is-off", !on); swBtn.dataset.on = on ? "1" : "0"; swBtn.className = "idle-switch " + (on ? "is-on" : "is-off"); swBtn.setAttribute("aria-checked", on ? "true" : "false"); swBtn.title = on ? "关闭闲置自动关机（运行中即时生效）" : "开启闲置自动关机（运行中即时生效）"; swSt.textContent = on ? "ON" : "OFF"; if (document.activeElement !== mInp) mInp.value = String(mins); mInp.dataset.saved = String(mins); }
   async function commitIdle(nextOn, nextMin) { const mins = Math.max(1, Math.min(1440, Math.round(Number(nextMin) || Number(mInp.dataset.saved || 20)))); swBtn.disabled = mInp.disabled = true; try { const r = await api("api/idle/" + encodeURIComponent(name), {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({idle_auto_stop: nextOn, idle_timeout_min: mins})}); syncIdleUi(Boolean(r.idle_auto_stop), Number(r.idle_timeout_min || mins)); showFeedback(r.idle_auto_stop ? ("[" + name + "] 闲置自动关机: 开（" + r.idle_timeout_min + " 分钟，已生效）") : ("[" + name + "] 闲置自动关机: 关（预算上限仍生效）"), "ok"); await refresh(); } catch (err) { syncIdleUi(swBtn.dataset.on === "1", Number(mInp.dataset.saved || 20)); showFeedback(String(err.message || err), "error"); } finally { swBtn.disabled = mInp.disabled = false; } }
   swWrap.addEventListener("click", function () { if (!swBtn.disabled) commitIdle(swBtn.dataset.on !== "1", mInp.value); }); mInp.addEventListener("change", function () { commitIdle(swBtn.dataset.on === "1", mInp.value); });
-  mInp.addEventListener("keydown", function (ke) { if (ke.key === "Enter") { ke.preventDefault(); mInp.blur(); } }); syncIdleUi(cfg.idle_auto_stop !== false, Number(cfg.idle_timeout_min || 20));
+  mInp.addEventListener("keydown", function (ke) { if (ke.key === "Enter") { ke.preventDefault(); mInp.blur(); } }); syncIdleUi(Boolean(endpoint.idle_auto_stop), Number(endpoint.idle_timeout_min || cfg.idle_timeout_min || 20));
   const cNote = document.createElement("div"), nHead = document.createElement("div"), nLbl = document.createElement("span"), nEdit = document.createElement("button"), nBody = document.createElement("div");
   cNote.className = "side-block note-col"; nHead.className = "side-head"; nLbl.textContent = "备注"; nEdit.type = "button"; nEdit.className = "note-edit-btn"; nEdit.textContent = "改备注"; nHead.append(nLbl, nEdit);
   nBody.className = cfg.note ? "note-body" : "note-none"; nBody.dataset.note = cfg.note || ""; nBody.title = "点击编辑备注"; nBody.textContent = cfg.note || "未填写作战便签（点击填写）";
@@ -171,13 +170,12 @@ function card(name, cfg, active, endpoint, idx) {
 }
 function updateCard(row, name, cfg, active, endpoint) {
   endpoint = endpoint || {};
-  const pageHost = (window.location.hostname || "127.0.0.1"), rawLocal = endpoint.local_url || ("http://0.0.0.0:" + Number(cfg.local_port));
-  const localUrl = rawLocal.replace("0.0.0.0", pageHost), statusText = endpoint.status || "idle";
+  const pageHost = (window.location.hostname || "127.0.0.1"), localUrl = endpoint.local_url || ("http://127.0.0.1:" + Number(cfg.local_port)), statusText = endpoint.status || "idle";
   const inStartup = statusText === "starting" || statusText === "waiting_drive_auth", isRunning = (active || []).indexOf(name) >= 0 || statusText === "running", refs = row._refs || {};
   row.classList.toggle("is-running", isRunning); row.classList.toggle("is-starting", inStartup); row.classList.toggle("is-error", statusText === "error");
-  const metaTxt = (cfg.gpu || "L4") + " · :" + String(cfg.local_port || cfg.remote_port || 7860) + " · " + (endpoint.expose_mode || cfg.expose_mode || "local");
+  const metaTxt = (cfg.gpu || "L4") + " · :" + String(cfg.local_port || cfg.remote_port || 7860) + " · " + (endpoint.expose_mode || cfg.expose_mode || "vps");
   if (refs.meta && refs.meta.textContent !== metaTxt) refs.meta.textContent = metaTxt;
-  if (refs.syncIdleUi) refs.syncIdleUi(cfg.idle_auto_stop !== false, Number(cfg.idle_timeout_min || 20));
+  if (refs.syncIdleUi) refs.syncIdleUi(Boolean(endpoint.idle_auto_stop), Number(endpoint.idle_timeout_min || cfg.idle_timeout_min || 20));
   if (refs.stamp) { const st = STATUS_LABELS[statusText] || statusText, sc = "state-stamp " + statusText; if (refs.stamp.textContent !== st) refs.stamp.textContent = st; if (refs.stamp.className !== sc) refs.stamp.className = sc; }
   if (refs.bubble) { const msg = cleanBubbleText(endpoint); if (refs.bubble.textContent !== msg) refs.bubble.textContent = msg; }
   if (refs.cState) {
@@ -198,7 +196,7 @@ function updateCard(row, name, cfg, active, endpoint) {
     const noteVal = cfg.note || ""; refs.nBody.dataset.note = noteVal; refs.nBody.className = noteVal ? "note-body" : "note-none"; refs.nBody.textContent = noteVal || "未填写作战便签（点击填写）";
   }
   if (refs.cPortal) {
-    const portalKey = [isRunning ? "1" : "0", endpoint.expose_mode || "local", endpoint.public_url || "", localUrl, pageHost].join("|");
+    const portalKey = [isRunning ? "1" : "0", endpoint.expose_mode || "vps", endpoint.public_url || endpoint.public_base_url || "", localUrl, pageHost].join("|");
     if (refs.cPortal.dataset.portalKey !== portalKey) { refs.cPortal.dataset.portalKey = portalKey; renderCardPortal(refs.cPortal, endpoint, localUrl, pageHost, isRunning); }
   }
   if (refs.cActs) {
@@ -282,15 +280,15 @@ async function refresh() {
 }
 function showEditErr(msg) { const fb = byId("ed-feedback"); fb.hidden = !msg; fb.className = "comic-toast"; fb.textContent = msg || ""; }
 function fillEditForm(c) {
-  c = c || {}; byId("ed-gpu").value = c.gpu || "L4"; byId("ed-expose").value = c.expose_mode || "local"; byId("ed-work").value = c.work_dir || "/content/app";
+  c = c || {}; byId("ed-gpu").value = c.gpu || "L4"; byId("ed-expose").value = "vps"; byId("ed-pub-url").value = c.public_base_url || ""; byId("ed-work").value = c.work_dir || "/content/app";
   byId("ed-rport").value = c.remote_port || 7860; byId("ed-lport").value = c.local_port || c.remote_port || 7860; byId("ed-cap").value = c.max_cu_cap !== undefined ? c.max_cu_cap : 5; byId("ed-idle").value = c.idle_timeout_min || 20;
-  byId("ed-idle-auto").checked = c.idle_auto_stop !== false; byId("ed-ready").value = c.ready_timeout_sec || 300; byId("ed-dwait").value = c.drive_auth_wait_sec !== undefined ? c.drive_auth_wait_sec : 180; byId("ed-drive").checked = c.mount_drive !== false; byId("ed-mcache").checked = c.cache_models_to_drive !== false;
+  byId("ed-idle-auto").checked = Boolean(c.idle_auto_stop); byId("ed-ready").value = c.ready_timeout_sec || 300; byId("ed-dwait").value = c.drive_auth_wait_sec !== undefined ? c.drive_auth_wait_sec : 180; byId("ed-drive").checked = c.mount_drive !== false; byId("ed-mcache").checked = c.cache_models_to_drive !== false;
   byId("ed-note").value = c.note || ""; byId("ed-cpaths").value = (c.cache_paths || []).join("\n"); byId("ed-models").value = (c.aria2_models || []).join("\n");
   byId("ed-always").value = c.always_cmd || "true"; byId("ed-build").value = c.init_build_cmd || ""; byId("ed-start").value = c.start_cmd || "";
 }
 function collectEditForm() {
   const rp = Number(byId("ed-rport").value || 7860), dw = byId("ed-dwait").value;
-  return {gpu: byId("ed-gpu").value, expose_mode: byId("ed-expose").value, work_dir: byId("ed-work").value.trim(), remote_port: rp, local_port: Number(byId("ed-lport").value || rp), max_cu_cap: Number(byId("ed-cap").value), idle_auto_stop: byId("ed-idle-auto").checked, idle_timeout_min: Number(byId("ed-idle").value), ready_timeout_sec: Number(byId("ed-ready").value), drive_auth_wait_sec: dw === "" ? 180 : Number(dw), mount_drive: byId("ed-drive").checked, cache_models_to_drive: byId("ed-mcache").checked, note: byId("ed-note").value.trim(), cache_paths: splitLines(byId("ed-cpaths").value), aria2_models: splitLines(byId("ed-models").value), always_cmd: byId("ed-always").value.trim() || "true", init_build_cmd: byId("ed-build").value.trim(), start_cmd: byId("ed-start").value.trim()};
+  return {gpu: byId("ed-gpu").value, expose_mode: "vps", public_base_url: byId("ed-pub-url").value.trim(), work_dir: byId("ed-work").value.trim(), remote_port: rp, local_port: Number(byId("ed-lport").value || rp), max_cu_cap: Number(byId("ed-cap").value), idle_auto_stop: byId("ed-idle-auto").checked, idle_timeout_min: Number(byId("ed-idle").value), ready_timeout_sec: Number(byId("ed-ready").value), drive_auth_wait_sec: dw === "" ? 180 : Number(dw), mount_drive: byId("ed-drive").checked, cache_models_to_drive: byId("ed-mcache").checked, note: byId("ed-note").value.trim(), cache_paths: splitLines(byId("ed-cpaths").value), aria2_models: splitLines(byId("ed-models").value), always_cmd: byId("ed-always").value.trim() || "true", init_build_cmd: byId("ed-build").value.trim(), start_cmd: byId("ed-start").value.trim()};
 }
 function setEditMode(jsonMode) {
   if (jsonMode && !editJsonMode) byId("ed-json").value = JSON.stringify(collectEditForm(), null, 2);
@@ -340,9 +338,9 @@ byId("app-search").addEventListener("input", function (ev) { searchQuery = ev.ta
 byId("toggle-summon").onclick = openSummonModal;
 byId("refresh").onclick = function (ev) { triggerCutIn("RECON SCAN !!", "SYNC STATUS", "summon", ev); refresh().catch(console.error); };
 byId("imp").onclick = async function (ev) {
-  const nameInput = byId("name"), srcInput = byId("src"), payload = {app_name: nameInput.value.trim(), source: srcInput.value.trim(), gpu: byId("gpu").value, use_ai: byId("ai").checked, expose_mode: byId("expose").value, note: byId("note").value.trim()};
+  const nameInput = byId("name"), srcInput = byId("src"), payload = {app_name: nameInput.value.trim(), source: srcInput.value.trim(), gpu: byId("gpu").value, use_ai: byId("ai").checked, expose_mode: byId("expose").value, public_base_url: byId("pub-url").value.trim(), note: byId("note").value.trim()};
   if (!payload.app_name || !payload.source) { showFeedback("请先填写「项目代号」与「来源卷轴」内容！", "error"); (!payload.app_name ? nameInput : srcInput).focus(); return; }
-  try { const res = await api("api/import", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)}); nameInput.value = ""; srcInput.value = ""; byId("note").value = ""; closeSummonModal(); triggerCutIn("NEW CONTRACT !!", payload.app_name, "summon", ev); showFeedback("契约缔结成功: [" + payload.app_name + "] 已加入编队！", "ok"); showPreview("新缔结契约配置 · " + payload.app_name, res.config); await refresh(); } catch (err) { showFeedback("召唤失败: " + String(err.message || err), "error"); }
+  try { const res = await api("api/import", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)}); nameInput.value = ""; srcInput.value = ""; byId("pub-url").value = ""; byId("note").value = ""; closeSummonModal(); triggerCutIn("NEW CONTRACT !!", payload.app_name, "summon", ev); showFeedback("契约缔结成功: [" + payload.app_name + "] 已加入编队！", "ok"); showPreview("新缔结契约配置 · " + payload.app_name, res.config); await refresh(); } catch (err) { showFeedback("召唤失败: " + String(err.message || err), "error"); }
 };
 refresh().catch(console.error);
 """

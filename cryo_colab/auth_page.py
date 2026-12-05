@@ -27,7 +27,7 @@ input:focus{outline:3px solid var(--cyan);outline-offset:2px}
 .err-box{padding:10px 12px;border:3px solid var(--paper);background:var(--red);color:var(--paper);font-size:13px;font-weight:900}
 .gate-foot{padding:11px 22px;border-top:2px solid #2b2224;font-size:12px;color:#d6cec2;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .gate-foot code{font-family:var(--mono);color:var(--yellow)}
-</style></head><body data-root-path="__ROOT_PATH__">
+</style></head><body data-root-path="__ROOT_PATH__" data-cookie-domain="__COOKIE_DOMAIN__">
 <form id="login-form" class="gate-card" novalidate>
   <div class="gate-head"><h1 class="gate-title">CRYO // PHANTOM GATE</h1><span class="gate-port">ACCESS GATE</span></div>
   <div class="gate-body">
@@ -42,6 +42,12 @@ input:focus{outline:3px solid var(--cyan);outline-offset:2px}
 <script>
 const form = document.getElementById("login-form"), uEl = document.getElementById("u"), pEl = document.getElementById("p"), btn = document.getElementById("go"), errEl = document.getElementById("err");
 function apiUrl(p) { const r = String(p || "").replace(/^[/]+/, ""), rp = document.body.dataset.rootPath || "", pn = window.location.pathname || "/"; return rp ? (rp + "/" + r) : ((pn.endsWith("/") ? "" : (pn + "/")) + r); }
+function safeNextUrl() {
+  const raw = new URLSearchParams(window.location.search).get("next") || "", dom = (document.body.dataset.cookieDomain || "").toLowerCase();
+  if (!raw || !dom || !dom.startsWith(".")) return "";
+  try { const u = new URL(raw), h = u.hostname.toLowerCase(); if (u.protocol === "https:" && !u.username && !u.password && h.endsWith(dom) && h.length > dom.length) return u.href; } catch (_) {}
+  return "";
+}
 function showErr(msg) { errEl.hidden = !msg; errEl.textContent = msg || ""; }
 form.addEventListener("submit", async function (ev) {
   ev.preventDefault(); showErr("");
@@ -55,7 +61,7 @@ form.addEventListener("submit", async function (ev) {
       try { const d = await res.json(); if (d && d.detail) msg = String(d.detail); } catch (_) {}
       showErr(msg); return;
     }
-    window.location.reload();
+    const next = safeNextUrl(); if (next) window.location.assign(next); else window.location.reload();
   } catch (e) { showErr("网络请求异常: " + String(e.message || e)); }
   finally { btn.disabled = false; btn.textContent = "验证身份并进入控制台 !"; }
 });
@@ -257,10 +263,11 @@ body.role-user .summon-panel,body.role-user #toggle-summon{display:none!importan
 </script>"""
 
 
-def render_login_page(web_port: int, needs_setup: bool, root_path: str = "") -> str:
+def render_login_page(web_port: int, needs_setup: bool, root_path: str = "", cookie_domain: str = "") -> str:
     return (LOGIN_PAGE_TEMPLATE
             .replace("__WEB_PORT__", str(int(web_port)))
             .replace("__ROOT_PATH__", html.escape(root_path or "", quote=True))
+            .replace("__COOKIE_DOMAIN__", html.escape(cookie_domain or "", quote=True))
             .replace("__SETUP_HIDDEN__", "" if needs_setup else "hidden"))
 
 

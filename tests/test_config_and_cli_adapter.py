@@ -53,8 +53,8 @@ class DefaultAppsTests(CryoTestCase):
             self.assertNotIn(wrong, text)
 
     def test_default_expose_modes_match_service_kind(self):
-        self.assertEqual((config.DEFAULT_APPS["deepseek"]["expose_mode"], config.DEFAULT_APPS["deepseek"]["gpu"]), ("local", "G4"))
-        self.assertEqual((config.DEFAULT_APPS["qwen2.5-7b-l4"]["expose_mode"], config.DEFAULT_APPS["qwen2.5-7b-l4"]["gpu"]), ("local", "L4"))
+        self.assertEqual((config.DEFAULT_APPS["deepseek"]["expose_mode"], config.DEFAULT_APPS["deepseek"]["gpu"]), ("vps", "G4"))
+        self.assertEqual((config.DEFAULT_APPS["qwen2.5-7b-l4"]["expose_mode"], config.DEFAULT_APPS["qwen2.5-7b-l4"]["gpu"]), ("vps", "L4"))
 
     def test_every_default_app_normalizes(self):
         self.allow_public_https()
@@ -68,13 +68,13 @@ class DefaultAppsTests(CryoTestCase):
 
 class ExposeModeTests(CryoTestCase):
     def test_valid_modes_constant_and_defaults(self):
-        self.assertEqual(config.VALID_EXPOSE_MODES, {"local", "trycloudflare"})
-        self.assertEqual(config.normalize_expose_mode(""), "local")
-        self.assertEqual(config.normalize_expose_mode(None), "local")
+        self.assertEqual(config.VALID_EXPOSE_MODES, {"vps"})
+        self.assertEqual(config.normalize_expose_mode(""), "vps")
+        self.assertEqual(config.normalize_expose_mode(None), "vps")
 
     def test_normalize_expose_mode_is_case_insensitive(self):
-        for raw, expected in ((" Local ", "local"), ("TRYCLOUDFLARE", "trycloudflare"), ("tryCloudflare", "trycloudflare")):
-            self.assertEqual(config.normalize_expose_mode(raw), expected, raw)
+        for raw in (" vps ", "VPS", " Local ", "TRYCLOUDFLARE", "tryCloudflare"):
+            self.assertEqual(config.normalize_expose_mode(raw), "vps", raw)
 
     def test_normalize_expose_mode_rejects_unknown_values(self):
         for raw in ("gradio", "ngrok", "public", "local trycloudflare"):
@@ -83,27 +83,15 @@ class ExposeModeTests(CryoTestCase):
 
     def test_normalize_cfg_infers_expose_mode_from_start_cmd(self):
         self.allow_public_https()
-        cases = (
-            ("exec llama-server -m /content/llm/model.gguf", "local"),
-            ("python3 -m vllm serve Qwen/Qwen3.8-27B", "local"),
-            ("python3 /content/ComfyUI/main.py --port 8188", "trycloudflare"),
-            ("python3 webui.py --listen", "trycloudflare"),
-            ("python3 app.py --server-port 7860", "trycloudflare"),
-            ("python3 launch.py", "trycloudflare"),
-            ("python3 server.py --port 9999", "local"),
-        )
-        for start_cmd, expected in cases:
+        for start_cmd in ("exec llama-server -m /content/llm/model.gguf", "python3 -m vllm serve Qwen/Qwen3.8-27B",
+                          "python3 /content/ComfyUI/main.py --port 8188", "python3 app.py --server-port 7860"):
             inferred = config.normalize_cfg(valid_cfg(expose_mode=None, start_cmd=start_cmd))["expose_mode"]
-            self.assertEqual(inferred, expected, start_cmd)
+            self.assertEqual(inferred, "vps", start_cmd)
 
     def test_normalize_cfg_honours_explicit_expose_mode(self):
         self.allow_public_https()
-        api_cfg = valid_cfg(start_cmd="exec llama-server -m model.gguf", expose_mode=" TryCloudflare ")
-        self.assertEqual(config.normalize_cfg(api_cfg)["expose_mode"], "trycloudflare")
-        self.assertEqual(config.normalize_cfg(valid_cfg(expose_mode="LOCAL"))["expose_mode"], "local")
-        self.assertEqual(config.normalize_cfg(valid_cfg())["expose_mode"], "local")
-        blank = valid_cfg(expose_mode="", start_cmd="python3 main.py --port 8188")
-        self.assertEqual(config.normalize_cfg(blank)["expose_mode"], "trycloudflare")
+        for raw in (" vps ", " TryCloudflare ", "LOCAL", ""):
+            self.assertEqual(config.normalize_cfg(valid_cfg(expose_mode=raw))["expose_mode"], "vps")
         with self.assertRaises(ValueError):
             config.normalize_cfg(valid_cfg(expose_mode="ngrok"))
 
@@ -143,7 +131,7 @@ class ValidationTests(CryoTestCase):
         self.assertEqual(cfg["work_dir"], "/content/x")
         self.assertEqual(cfg["always_cmd"], "true")
         self.assertEqual(cfg["init_build_cmd"], "mkdir -p /content/x")
-        self.assertEqual(cfg["expose_mode"], "trycloudflare")
+        self.assertEqual(cfg["expose_mode"], "vps")
         self.assertEqual(
             cfg["aria2_models"],
             ["https://example.com/a.safetensors?download=true|/content/x/models|a.safetensors"],

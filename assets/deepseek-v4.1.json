@@ -16,6 +16,6 @@
   "init_build_cmd": "mkdir -p /content/res /mnt/ram /content/llama",
   "aria2_models": [],
   "start_cmd": "CTX=524288 UBATCH=2048 MOE_CACHE_MIB=70430 DYN=110 DMA=0 MMPROJ=1 DRAFT=1 UNCENSOR=1 WORKERS=64 bash /content/vm/boot.sh && exec tail -f /content/res/server.log /content/res/gate.log",
-  "expose_mode": "local",
+  "expose_mode": "vps",
   "note": "DeepSeek V4.1 双槽长上下文推理（Drive 缓存 llama.cpp 编译产物，257GB 权重 tmpfs 直推）"
 }

@@ -7,9 +7,9 @@ from typing import Optional
 
 from . import user_store
 
-COOKIE_NAME = "cryo_session"
-COOKIE_MAX_AGE = 604800
+COOKIE_NAME, COOKIE_MAX_AGE = "cryo_session", 604800
 VALID_ROOT_PATH_RE = re.compile(r"^/[A-Za-z0-9._/-]*$")
+VALID_COOKIE_DOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?){2,}$")
 
 try:  # pragma: no cover - 取决于运行环境是否安装 Web 依赖
     from fastapi import HTTPException, Request
@@ -72,11 +72,21 @@ def _header(request, name: str) -> str:
         if str(k).lower() == target: return str(v)
     return ""
 
+def _extract_session_cookies(request) -> list:
+    pref = COOKIE_NAME + "="
+    return [c[len(pref):].strip() for p in _header(request, "cookie").split(";") if (c := p.strip()).startswith(pref) and c[len(pref):].strip()]
+
 def _extract_session_cookie(request) -> str:
-    for part in _header(request, "cookie").split(";"):
-        chunk = part.strip()
-        if chunk.startswith(COOKIE_NAME + "="): return chunk[len(COOKIE_NAME) + 1:].strip()
-    return ""
+    return (_extract_session_cookies(request) or [""])[0]
+
+def cookie_domain() -> str:
+    """读取并校验可选跨子域 Cookie Domain（默认空=host-only；要求至少三级域名，防止泄漏至 apex 如 .example.com）。"""
+    raw = (os.environ.get("CRYO_COOKIE_DOMAIN") or "").strip().lower()
+    if not raw: return ""
+    bare = raw[1:] if raw.startswith(".") else raw
+    if not VALID_COOKIE_DOMAIN_RE.fullmatch(bare):
+        raise ValueError("非法 CRYO_COOKIE_DOMAIN（须为至少三级合法域名，如 .console.example.com）: " + repr(raw))
+    return "." + bare
 
 def is_https_request(request) -> bool:
     forced = (os.environ.get("CRYO_COOKIE_SECURE") or "").strip()
@@ -90,6 +100,8 @@ def is_https_request(request) -> bool:
 
 def _cookie_header(value: str, max_age: int, secure: bool) -> str:
     attrs = ["%s=%s" % (COOKIE_NAME, value), "Path=/", "Max-Age=%d" % max_age, "HttpOnly", "SameSite=Lax"]
+    dom = cookie_domain()
+    if dom: attrs.append("Domain=" + dom)
     if secure: attrs.append("Secure")
     return "; ".join(attrs)
 
@@ -105,12 +117,8 @@ def authenticate_request(request, *, need_csrf: bool, master_token: str) -> Opti
     if supplied and master_token and hmac.compare_digest(supplied.encode("utf-8"), master_token.encode("utf-8")):
         return {"username": "admin", "role": "admin", "disabled": False,
                 "cu_used": 0.0, "cu_limit": None, "csrf_token": master_token, "auth_type": "api_token"}
-    sess = _extract_session_cookie(request)
-    if not sess:
-        return None
-    user = user_store.verify_session(sess)
-    if user is None:
-        return None
+    user = next((u for tok in _extract_session_cookies(request) if (u := user_store.verify_session(tok)) is not None), None)
+    if user is None: return None
     if need_csrf:
         expected = user["csrf_token"]
         if not supplied or not hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
@@ -168,8 +176,7 @@ def api_login(req: LoginReq, request: Request):
 
 def api_logout(request: Request):
     _guard_and_user(request, need_csrf=True, admin_only=False)
-    sess = _extract_session_cookie(request)
-    if sess: user_store.revoke_session(sess)
+    for sess in _extract_session_cookies(request): user_store.revoke_session(sess)
     return _json_response({"status": "ok"}, headers={"Set-Cookie": _cookie_header("", 0, is_https_request(request))})
 
 

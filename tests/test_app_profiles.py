@@ -6,6 +6,7 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import time
 import unittest
 
 from cryo_colab import bootstrap_runner, config, notebook_parser, remote_bootstrap, session_manager, web_console, web_page
@@ -111,8 +112,8 @@ class AppProfileContractTests(unittest.TestCase):
         self.assertEqual(notes, [])
         h3 = migrated["minimax-h3"]
         self.assertEqual(
-            (h3["gpu"], h3["remote_port"], h3["expose_mode"], h3["mount_drive"], h3["cache_models_to_drive"], h3["cache_paths"]),
-            ("G4", 7860, "trycloudflare", True, False, ["/content/venv_h3"]),
+            (h3["gpu"], h3["remote_port"], h3["expose_mode"], h3["public_base_url"], h3["mount_drive"], h3["cache_models_to_drive"], h3["cache_paths"]),
+            ("G4", 7860, "vps", "https://h3.example.com", True, False, ["/content/venv_h3"]),
         )
         self.assertIn("H3_WORKSPACE_DIR=", h3["start_cmd"])
         self.assertIn("exec env", h3["start_cmd"])
@@ -146,17 +147,82 @@ class AppProfileContractTests(unittest.TestCase):
             self.assertNotIn("drive/MyDrive", str(local_gradio.resolve()))
             self.assertEqual((local_out / "prev.mp4").read_text(encoding="utf-8"), "old-video")
 
-            # 模拟 WorkspaceStore 在本地 H3_WORKSPACE_DIR 初始化 SQLite + 新视频落盘并单次同步回云盘
+            # 模拟 WorkspaceStore 在本地 H3_WORKSPACE_DIR 初始化 SQLite + 子目录中间产物 + 输入参考图
             import contextlib, sqlite3
             ws_db = root / "h3-local" / "workspace" / "workspace.sqlite3"
             with contextlib.closing(sqlite3.connect(ws_db)) as conn, conn:
                 conn.executescript("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY); INSERT INTO jobs VALUES ('j1');")
-            (local_out / "new.mp4").write_text("new-video", encoding="utf-8")
+            ws_asset = root / "h3-local" / "workspace" / "storyboards" / "shot1.json"
+            ws_asset.parent.mkdir(parents=True, exist_ok=True)
+            ws_asset.write_text('{"v":1}', encoding="utf-8")
+            in_ref = root / "minimax-h3" / "h3" / "ComfyUI" / "input" / "ref.png"
+            in_ref.write_text("ref-img", encoding="utf-8")
+
+            # 核心回归场景：模拟 setup_h3.py 执行 git checkout --detach 把 ComfyUI/output 软链冲成普通目录并写入占位与孤儿视频
+            local_out.unlink()
+            local_out.mkdir(parents=True)
+            (local_out / "_output_images_will_be_put_here").write_text("", encoding="utf-8")
+            (local_out / "orphan_after_checkout.mp4").write_text("rescued-video", encoding="utf-8")
+            self.assertFalse(local_out.is_symlink())
+
+            # 验证 --patch-runner 注入 --rebind、--output-directory 与退出刷盘，且 --once 自动自愈软链并同步全部产物
+            fake_runner = root / "minimax-h3" / "run_h3.sh"
+            fake_runner.write_text(
+                '#!/usr/bin/env bash\nfree_port "$COMFY_PORT"\nexec "$PYTHON_BIN" -u main.py \\\n  --enable-cors-header "*"\ncleanup() {\n  exit "$status"\n}\n',
+                encoding="utf-8",
+            )
+            res_patch = subprocess.run(
+                ["python3", str(root / "h3_drive_sync.py"), str(root), "--patch-runner", str(fake_runner)],
+                env=env, text=True, capture_output=True,
+            )
+            self.assertEqual(res_patch.returncode, 0, res_patch.stderr)
+            patched_sh = fake_runner.read_text(encoding="utf-8")
+            self.assertIn("--rebind", patched_sh)
+            self.assertIn("--output-directory", patched_sh)
+            self.assertIn("--input-directory", patched_sh)
+
             res2 = subprocess.run(["python3", str(root / "h3_drive_sync.py"), str(root), "--once"],
                                   env=env, text=True, capture_output=True)
             self.assertEqual(res2.returncode, 0, res2.stderr)
-            self.assertEqual((drive_base / "output" / "new.mp4").read_text(encoding="utf-8"), "new-video")
+            # 软链已自愈恢复，孤儿视频与本地占位文件均保留在 h3-local/output，且视频/输入/workspace 资产已上云盘
+            self.assertTrue(local_out.is_symlink())
+            self.assertTrue((root / "h3-local" / "output" / "_output_images_will_be_put_here").exists())
+            self.assertFalse((drive_base / "output" / "_output_images_will_be_put_here").exists())
+            self.assertEqual((drive_base / "output" / "orphan_after_checkout.mp4").read_text(encoding="utf-8"), "rescued-video")
+            self.assertEqual((drive_base / "input" / "ref.png").read_text(encoding="utf-8"), "ref-img")
+            self.assertEqual((drive_base / "workspace" / "storyboards" / "shot1.json").read_text(encoding="utf-8"), '{"v":1}')
             self.assertGreater((drive_base / "workspace.sqlite3").stat().st_size, 0)
+
+            # 同字节长度文件修改 mtime 后仍能覆盖同步到云盘
+            ws_asset.write_text('{"v":2}', encoding="utf-8")
+            os.utime(ws_asset, (time.time() + 10, time.time() + 10))
+            subprocess.run(["python3", str(root / "h3_drive_sync.py"), str(root), "--once"], env=env, check=True)
+            self.assertEqual((drive_base / "workspace" / "storyboards" / "shot1.json").read_text(encoding="utf-8"), '{"v":2}')
+
+    def test_legacy_minimax_h3_migrates_and_stop_flushes_sync(self):
+        from unittest import mock
+        legacy_h3 = {
+            "gpu": "G4", "remote_port": 7860, "local_port": 7860, "mount_drive": True,
+            "cache_models_to_drive": False, "cache_paths": ["/content/venv_h3"],
+            "ready_timeout_sec": 1200, "work_dir": "/content/minimax-h3",
+            "always_cmd": "true", "init_build_cmd": "mkdir -p /content/minimax-h3", "aria2_models": [],
+            "start_cmd": "cat <<'CRYO_H3_SYNC' > /content/h3_drive_sync.py\nCRYO_H3_SYNC\nbash /content/minimax-h3/run_h3.sh",
+            "expose_mode": "trycloudflare",
+        }
+        migrated, notes = config.migrate_apps({"minimax-h3": legacy_h3})
+        self.assertGreaterEqual(len(notes), 1)
+        self.assertIn("--patch-runner", migrated["minimax-h3"]["start_cmd"])
+        self.assertEqual(migrated["minimax-h3"]["expose_mode"], "vps")
+        self.assertNotIn("public_base_url", migrated["minimax-h3"])
+
+        with mock.patch.object(session_manager.config, "load_apps", return_value=migrated), \
+                mock.patch.object(session_manager.colab_cli, "session_alive", return_value=True), \
+                mock.patch.object(session_manager.colab_cli, "capture_colab", return_value=(0, "")) as cap, \
+                mock.patch.object(session_manager, "safe_stop_session") as stop:
+            session_manager.request_stop("minimax-h3")
+        self.assertEqual(cap.call_count, 1)
+        self.assertIn("--once", cap.call_args.kwargs["input_text"])
+        stop.assert_called_once_with("minimax-h3")
 
     def test_async_drive_cache_save_releases_ready_and_surfaces_ui_notice(self):
         from unittest import mock
@@ -235,7 +301,7 @@ class AppProfileContractTests(unittest.TestCase):
             "init_build_cmd": "mkdir -p /content/res /mnt/ram /content/llama",
             "aria2_models": [],
             "start_cmd": "CTX=524288 UBATCH=2048 MOE_CACHE_MIB=70430 DYN=110 MMPROJ=1 bash /content/vm/boot.sh",
-            "expose_mode": "local",
+            "expose_mode": "vps",
         }
         migrated, notes = config.migrate_apps({"ds4.1": stale})
         self.assertEqual(len(notes), 1)

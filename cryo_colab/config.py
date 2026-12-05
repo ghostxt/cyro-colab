@@ -22,8 +22,9 @@ from typing import Optional
 
 VALID_APP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 VALID_GPUS = {"T4", "L4", "G4", "A100", "H100"}
-# 访问地址暴露方式：local 只做 SSH 本地端口映射；trycloudflare 额外用临时公网隧道暴露 WebUI。
-VALID_EXPOSE_MODES = {"local", "trycloudflare"}
+# 仅保留单一 vps 暴露方式（127.0.0.1 SSH 转发 + VPS 反代）；历史 local/trycloudflare 自动迁移为 vps。
+VALID_EXPOSE_MODES = {"vps"}
+LEGACY_EXPOSE_MODES = {"local", "trycloudflare"}
 MODEL_EXTS = (".safetensors", ".gguf", ".pth", ".ckpt", ".pt", ".bin", ".onnx")
 NB_MAX_BYTES = 20 * 1024 * 1024
 # Colab VM 内 8080 被内部代理占用，应用端口必须避开。
@@ -69,7 +70,8 @@ DEFAULT_APPS = {
             "DRAFT=1 UNCENSOR=1 WORKERS=64 bash /content/vm/boot.sh && "
             "exec tail -f /content/res/server.log /content/res/gate.log"
         ),
-        "expose_mode": "local",
+        "expose_mode": "vps",
+        "public_base_url": "",
         "note": "DeepSeek 双槽长上下文推理服务（tmpfs 直推，不挂云盘）",
     },
     "qwen2.5-7b-l4": {
@@ -93,57 +95,47 @@ DEFAULT_APPS = {
             "source /content/llm/env.sh && exec \"$LLAMA_BIN\" -m /content/llm/model.gguf "
             "-ngl 99 -fa on -c 32768 --host 127.0.0.1 --port 18081"
         ),
-        "expose_mode": "local",
+        "expose_mode": "vps",
+        "public_base_url": "",
         "note": "Qwen2.5-7B 轻量 OpenAI 兼容推理（支持 Google Drive 权重缓存）",
     },
 }
 
 
 def _default_config_path() -> Path:
-    """配置路径优先级：CRYO_CONFIG_PATH > 仓库根（存在 pyproject.toml）> 用户配置目录。
-
-    这样 `pip install` / `uv tool install` 后不会把 apps.json 写进只读的 site-packages。
-    """
+    """配置路径优先级：CRYO_CONFIG_PATH > 仓库根（存在 pyproject.toml）> 用户配置目录。"""
     override = os.environ.get("CRYO_CONFIG_PATH")
-    if override:
-        return Path(override).expanduser()
+    if override: return Path(override).expanduser()
     root = Path(__file__).resolve().parent.parent
-    if (root / "pyproject.toml").is_file():
-        return root / "apps.json"
-    return Path.home() / ".config" / "cryo-colab" / "apps.json"
+    return (root / "apps.json") if (root / "pyproject.toml").is_file() else (Path.home() / ".config" / "cryo-colab" / "apps.json")
 
-
-CONFIG_PATH = _default_config_path()
-CONFIG_LOCK = threading.RLock()
-
+CONFIG_PATH, CONFIG_LOCK = _default_config_path(), threading.RLock()
 
 def _die(msg: str, code: int = 1) -> None:
-    print(msg, file=sys.stderr)
-    raise SystemExit(code)
-
+    print(msg, file=sys.stderr); raise SystemExit(code)
 
 def _atomic_write_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(prefix=".apps_", suffix=".json", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, indent=2, ensure_ascii=False)
-            handle.write("\n")
+            json.dump(data, handle, indent=2, ensure_ascii=False); handle.write("\n")
         os.replace(tmp_path, path)
     except Exception:
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
+        if os.path.exists(tmp_path): os.unlink(tmp_path)
         raise
-
 
 def _num(value, default: float) -> float:
     """宽松数值化：迁移代码要能处理字符串、布尔与缺失值，不因类型脏数据抛异常。"""
-    if isinstance(value, bool):
-        return default
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
+    if isinstance(value, bool): return default
+    try: return float(value)
+    except (TypeError, ValueError): return default
+
+def _h3_canonical_start_cmd() -> str:
+    asset = Path(__file__).resolve().parent.parent / "assets" / "minimax-h3.json"
+    if not asset.is_file(): return ""
+    try: return str(json.loads(asset.read_text(encoding="utf-8")).get("start_cmd") or "")
+    except Exception: return ""
 
 
 def _migrate_app(cfg: dict) -> tuple:
@@ -172,6 +164,15 @@ def _migrate_app(cfg: dict) -> tuple:
         old = cfg.get("ready_timeout_sec", 300)
         cfg = dict(cfg, ready_timeout_sec=1200)
         notes.append("ready_timeout_sec: " + str(old) + " -> 1200（vm/boot.sh 冷启动实测约 780s）")
+    if "CRYO_H3_SYNC" in start and "CRYO_H3_REBIND_V4" not in start:
+        h3_start = _h3_canonical_start_cmd()
+        if h3_start:
+            cfg = dict(cfg, start_cmd=h3_start)
+            notes.append("start_cmd: 升级 MiniMax-H3 云盘同步 v4（异步并发媒体恢复 + 进度日志 + 防误覆盖索引）")
+    raw_mode = str(cfg.get("expose_mode") or "").strip().lower()
+    if raw_mode in LEGACY_EXPOSE_MODES:
+        cfg = dict(cfg, expose_mode="vps")
+        notes.append("expose_mode: " + raw_mode + " -> vps")
     if (cfg.get("mount_drive") is True and cfg.get("cache_models_to_drive") is False
             and not cfg.get("cache_paths")):
         # 两层缓存全关时挂 Drive 只剩开销：先花一轮内核冷启动才拿到授权链接，命中率为零。
@@ -227,25 +228,24 @@ def normalize_gpu(gpu: str) -> str:
 
 
 def normalize_expose_mode(mode: str) -> str:
-    """规范化访问地址暴露方式；缺省为空时按 local 处理，非法值直接报错。"""
-    value = str(mode or "local").strip().lower()
+    """规范化暴露方式：仅保留 vps；历史 local/trycloudflare 与空值统一归为 vps。"""
+    value = str(mode or "vps").strip().lower()
+    if value in LEGACY_EXPOSE_MODES: return "vps"
     if value not in VALID_EXPOSE_MODES:
         raise ValueError("不支持的 expose_mode " + repr(mode) + "，可选: " + str(sorted(VALID_EXPOSE_MODES)))
     return value
 
-
-# 未显式指定 expose_mode 时按 start_cmd 识别的服务类型推断：纯 API 进程只做端口映射，
-# 带 main.py/webui.py/app.py/launch.py 的 WebUI 进程才需要临时公网隧道。
-_SERVER_ONLY_HINTS = ("llama-server", "vllm serve")
-_WEBUI_ENTRY_HINTS = ("main.py", "webui.py", "app.py", "launch.py")
-
+def normalize_public_base_url(raw: str) -> str:
+    """校验应用级 HTTPS 公网入口（如 https://h3.example.com）；留空表示仅本机转发。"""
+    val = str(raw or "").strip().rstrip("/")
+    if not val: return ""
+    p = urllib.parse.urlparse(val)
+    if p.scheme != "https" or not p.hostname or p.username or p.password or p.query or p.fragment or any(c.isspace() for c in val):
+        raise ValueError("非法 public_base_url（须为纯净 https:// 入口）: " + repr(raw))
+    return val
 
 def _infer_expose_mode(start_cmd: str) -> str:
-    if any(hint in start_cmd for hint in _SERVER_ONLY_HINTS):
-        return "local"
-    if any(hint in start_cmd for hint in _WEBUI_ENTRY_HINTS):
-        return "trycloudflare"
-    return "local"
+    return "vps"
 
 
 def _port(value, fallback: int) -> int:
@@ -316,15 +316,15 @@ def normalize_cfg(cfg: dict, gpu: Optional[str] = None) -> dict:
     cap = float(5.0 if cfg.get("max_cu_cap") is None else cfg.get("max_cu_cap"))
     if cap <= 0:
         raise ValueError("max_cu_cap 必须大于 0")
-    raw_mode = str(cfg.get("expose_mode") or "").strip()
-    expose_mode = normalize_expose_mode(raw_mode) if raw_mode else _infer_expose_mode(start)
+    expose_mode = normalize_expose_mode(cfg.get("expose_mode") or "vps")
+    public_base_url = normalize_public_base_url(cfg.get("public_base_url") or "")
     auto_mount = "/content/vm/boot.sh" not in start and "deepseek-colab" not in work
     raw_mount = cfg.get("mount_drive")
     return {
         "gpu": normalize_gpu(str(gpu or cfg.get("gpu") or "L4")),
         "remote_port": remote,
         "local_port": _port(cfg.get("local_port"), remote),
-        "idle_auto_stop": bool(True if cfg.get("idle_auto_stop") is None else cfg.get("idle_auto_stop")),
+        "idle_auto_stop": bool(False if cfg.get("idle_auto_stop") is None else cfg.get("idle_auto_stop")),
         "idle_timeout_min": max(1, int(20 if cfg.get("idle_timeout_min") is None else cfg.get("idle_timeout_min"))),
         "max_cu_cap": cap,
         "mount_drive": bool(auto_mount if raw_mount is None else raw_mount),
@@ -338,5 +338,6 @@ def normalize_cfg(cfg: dict, gpu: Optional[str] = None) -> dict:
         "aria2_models": models,
         "start_cmd": start,
         "expose_mode": expose_mode,
+        "public_base_url": public_base_url,
         "note": str(cfg.get("note") or "").strip()[:240],
     }

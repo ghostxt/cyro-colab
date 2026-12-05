@@ -40,13 +40,13 @@ MODULE_SYMBOLS = {
         "parse_ipynb_static", "parse_ipynb_llm",
     ),
     "remote_bootstrap": (
-        "resolve_llamacpp_urls", "_llama_setup_lines", "_cloudflared_tunnel_lines",
+        "resolve_llamacpp_urls", "_llama_setup_lines",
         "_new_heredoc_tag", "generate_remote_bootstrap", "boot_probe_code", "BOOT_PROBE",
     ),
     "session_manager": (
         "SessionContext", "SESSION_LOCK", "SESSION_REGISTRY", "STOP_ALL", "get_or_create_context", "ssh_identity",
         "port_free", "terminate_tunnel", "spawn_ssh_tunnel", "safe_stop_session", "stop_everything",
-        "extract_trycloudflare_url", "update_access_url", "_ensure_running", "keepalive_and_watchdog",
+        "update_access_url", "_ensure_running", "keepalive_and_watchdog",
         "launch_app", "request_stop",
     ),
     "bootstrap_runner": ("run",),
@@ -219,23 +219,19 @@ class ExposeModeContractTests(unittest.TestCase):
 
     def test_default_apps_and_normalizer(self):
         self.assertEqual(list(config.DEFAULT_APPS.keys()), ["deepseek", "qwen2.5-7b-l4"])
-        self.assertEqual(config.DEFAULT_APPS["deepseek"]["expose_mode"], "local")
+        self.assertEqual(config.DEFAULT_APPS["deepseek"]["expose_mode"], "vps")
         self.assertEqual((config.DEFAULT_APPS["qwen2.5-7b-l4"]["gpu"], config.DEFAULT_APPS["deepseek"]["mount_drive"]),
                          ("L4", False))
-        self.assertEqual(config.VALID_EXPOSE_MODES, {"local", "trycloudflare"})
-        self.assertEqual(config.normalize_expose_mode(" TRYCloudflare "), "trycloudflare")
+        self.assertEqual(config.VALID_EXPOSE_MODES, {"vps"})
+        self.assertEqual(config.normalize_expose_mode(" TRYCloudflare "), "vps")
         with self.assertRaises(ValueError):
             config.normalize_expose_mode("ngrok")
 
-    def test_bootstrap_adds_cloudflared_only_for_trycloudflare(self):
+    def test_bootstrap_never_installs_or_runs_cloudflared(self):
         with mock.patch.object(config, "_assert_public_https"):
-            script = remote_bootstrap.generate_remote_bootstrap(
-                "demo", valid_cfg(expose_mode="trycloudflare"))
-            local = remote_bootstrap.generate_remote_bootstrap("demo", valid_cfg(expose_mode="local"))
-        for token in ("cloudflared tunnel --no-autoupdate --url", "/content/cryo_tunnel.log",
-                      "/content/.public_url", "TUNNEL_PENDING"):
-            self.assertIn(token, script)
-        self.assertNotIn("cloudflared", local)
+            script = remote_bootstrap.generate_remote_bootstrap("demo", valid_cfg(expose_mode="vps"))
+        self.assertNotIn("cloudflared", script)
+        self.assertNotIn("/content/.public_url", script)
 
 
 class PlanDocumentationTests(unittest.TestCase):
@@ -338,11 +334,15 @@ class PlanDocumentationTests(unittest.TestCase):
             "CACHE_CORRUPT_REBUILD", "SERVICE_EXITED", "LLAMA_LAYOUT_NOT_FOUND", "MODEL_MISSING_",
         ):
             self.assertIn(item, text, item)
-        self.assertTrue((REPO_ROOT / "README.md").is_file(), "缺少 README.md")
-        readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        zh_text = (REPO_ROOT / "README.zh-CN.md").read_text(encoding="utf-8")
+        en_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        # 中文 README 承载中文归因矩阵与完整排障表；英文主 README 承载等价分类并与中文版互链
         for item in ("[设计缺陷]", "[实现 Bug]", "[环境配置]", "[外部依赖限制]", "cryo-colab",
                      "expose_mode", "trycloudflare", "endpoints"):
-            self.assertIn(item, readme_text, item)
+            self.assertIn(item, zh_text, item)
+        for item in ("[Design Flaw]", "[Implementation Bug]", "[Environment Config]", "[External Dependency Limit]",
+                     "cryo-colab", "expose_mode", "endpoints", "README.zh-CN.md"):
+            self.assertIn(item, en_text, item)
 
 
 if __name__ == "__main__":

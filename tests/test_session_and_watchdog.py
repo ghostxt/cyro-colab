@@ -56,7 +56,7 @@ class PortAndTunnelTests(SessionTestCase):
             session_manager.spawn_ssh_tunnel("demo", valid_cfg(remote_port=8080, local_port=18080))
         args = popen.call_args[0][0]
         self.assertEqual(args[0], "ssh")
-        self.assertIn("0.0.0.0:18080:127.0.0.1:8080", args)
+        self.assertIn("127.0.0.1:18080:127.0.0.1:8080", args)
         self.assertIn("ProxyCommand=/opt/colab/bin/colab ssh -s demo --proxy-mode", args)
         for option in ("IdentitiesOnly=yes", "ExitOnForwardFailure=yes",
                        "ServerAliveInterval=30", "StrictHostKeyChecking=no"):
@@ -81,13 +81,12 @@ class PortAndTunnelTests(SessionTestCase):
         session_manager.terminate_tunnel(ctx)
         self.assertIsNone(ctx.tunnel)
 
-    def test_extract_trycloudflare_url(self):
-        self.assertEqual(
-            session_manager.extract_trycloudflare_url(
-                "INF | https://brave-tiger-42.trycloudflare.com | ready"),
-            "https://brave-tiger-42.trycloudflare.com")
-        self.assertEqual(session_manager.extract_trycloudflare_url("https://x.ngrok.io"), "")
-        self.assertEqual(session_manager.extract_trycloudflare_url(""), "")
+    def test_update_access_url_uses_public_base_url_without_remote_probe(self):
+        ctx = session_manager.SessionContext("demo")
+        with mock.patch.object(session_manager.colab_cli, "capture_colab") as cap:
+            session_manager.update_access_url(ctx, valid_cfg(local_port=7860, public_base_url="https://h3.example.com"))
+        cap.assert_not_called()
+        self.assertEqual((ctx.public_url, ctx.access_url), ("https://h3.example.com", "https://h3.example.com"))
 
 
 class LifecycleTests(SessionTestCase):
@@ -211,32 +210,31 @@ class LaunchAddressTests(SessionTestCase):
                 session_manager.launch_app("demo")
         return out.getvalue(), session_manager.SESSION_REGISTRY["demo"]
 
-    def test_local_mode_exposes_local_port_and_keeps_terminal_clean(self):
-        out, ctx = self._run_launch(valid_cfg(expose_mode="local", local_port=8188))
+    def test_vps_mode_without_public_base_url_uses_loopback_and_keeps_terminal_clean(self):
+        out, ctx = self._run_launch(valid_cfg(expose_mode="vps", local_port=8188, public_base_url=""))
         self.assertNotIn("http://0.0.0.0:", out)
         self.assertNotIn("trycloudflare.com", out)
         self.assertEqual(ctx.status, "running")
         self.assertEqual(ctx.last_message, "服务运行中")
         self.assertEqual(ctx.public_url, "")
-        self.assertEqual(ctx.access_url, "http://0.0.0.0:8188")
+        self.assertEqual(ctx.access_url, "http://127.0.0.1:8188")
 
-    def test_trycloudflare_mode_stores_public_url_without_printing(self):
+    def test_vps_mode_stores_configured_public_base_url_without_printing(self):
         out, ctx = self._run_launch(
-            valid_cfg(expose_mode="trycloudflare", local_port=8188),
-            "https://calm-sky-123.trycloudflare.com\n")
+            valid_cfg(expose_mode="vps", local_port=7860, public_base_url="https://h3.example.com"))
         self.assertNotIn("http://0.0.0.0:", out)
         self.assertNotIn("trycloudflare.com", out)
-        self.assertEqual(ctx.public_url, "https://calm-sky-123.trycloudflare.com")
-        self.assertEqual(ctx.access_url, "https://calm-sky-123.trycloudflare.com")
+        self.assertEqual(ctx.public_url, "https://h3.example.com")
+        self.assertEqual(ctx.access_url, "https://h3.example.com")
         self.assertEqual(ctx.last_message, "服务运行中")
 
-    def test_trycloudflare_falls_back_to_local_until_url_available(self):
+    def test_vps_mode_skips_drive_mount_when_disabled(self):
         out, ctx = self._run_launch(
-            valid_cfg(expose_mode="trycloudflare", local_port=8188, mount_drive=False), "")
+            valid_cfg(expose_mode="vps", local_port=8188, mount_drive=False, public_base_url=""))
         self.assertIn("跳过 Google Drive 挂载", out)
         self.assertNotIn("trycloudflare.com", out)
         self.assertEqual(ctx.public_url, "")
-        self.assertEqual(ctx.access_url, "http://0.0.0.0:8188")
+        self.assertEqual(ctx.access_url, "http://127.0.0.1:8188")
 
 
 class WatchdogTests(SessionTestCase):
@@ -289,6 +287,7 @@ class WatchdogTests(SessionTestCase):
 
     def test_idle_timeout_disconnects_after_grace(self):
         ctx = session_manager.SessionContext("demo")
+        ctx.idle_auto_stop = True
 
         def fake(args, **kwargs):
             return (0, "GPU_UTIL:0") if args[0] == "exec" else (0, "Current balance: 5.00\nUsage rate: 1.00/hr")
@@ -307,27 +306,25 @@ class WatchdogTests(SessionTestCase):
         capture.assert_not_called()
         self.assertEqual(spawn.call_count, session_manager.MAX_TUNNEL_HEALS)
 
-    def test_trycloudflare_probe_updates_urls_without_terminal_output(self):
+    def test_watchdog_sets_public_base_url_without_remote_public_url_probe(self):
         ctx = session_manager.SessionContext("demo")
         probes = []
 
         def fake(args, **kwargs):
             text = kwargs.get("input_text") or ""
-            if "nvidia-smi" in text:
-                return 0, "GPU_UTIL:50"
             if ".public_url" in text:
                 probes.append(text)
-                return 0, "https://soft-river-9.trycloudflare.com"
+            if "nvidia-smi" in text:
+                return 0, "GPU_UTIL:50"
             return 0, "Current balance: 5.00\nUsage rate: 1.00/hr"
 
-        out = self._run(ctx, [False, True], fake, expose_mode="trycloudflare")
-        self.assertEqual(len(probes), 1)
-        self.assertEqual(ctx.public_url, "https://soft-river-9.trycloudflare.com")
-        self.assertEqual(ctx.access_url, "https://soft-river-9.trycloudflare.com")
+        out = self._run(ctx, [False, True], fake, expose_mode="vps", public_base_url="https://h3.example.com")
+        self.assertEqual(probes, [])
+        self.assertEqual(ctx.public_url, "https://h3.example.com")
+        self.assertEqual(ctx.access_url, "https://h3.example.com")
         self.assertNotIn("trycloudflare.com", out)
-        self.assertNotIn("http://127.0.0.1:", out)
 
-    def test_local_mode_keeps_local_access_url_without_public_probe(self):
+    def test_vps_mode_without_public_base_url_keeps_loopback_access_url(self):
         ctx = session_manager.SessionContext("demo")
         probes = []
 
@@ -342,7 +339,7 @@ class WatchdogTests(SessionTestCase):
         self._run(ctx, [False, True], fake)
         self.assertEqual(probes, [])
         self.assertEqual(ctx.public_url, "")
-        self.assertEqual(ctx.access_url, "http://0.0.0.0:8188")
+        self.assertEqual(ctx.access_url, "http://127.0.0.1:8188")
 
 
 if __name__ == "__main__":

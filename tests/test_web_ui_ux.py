@@ -165,27 +165,21 @@ for (const st of ["idle", "starting", "waiting_drive_auth", "error", "stopping",
   results[st] = { hidden: box.hidden, links: collectLinks(box) };
 }
 const boxLocal = document.createElement("div");
-renderCardPortal(boxLocal, {expose_mode: "local", status: "running"}, "http://demo.host:8080", "demo.host", true);
+renderCardPortal(boxLocal, {expose_mode: "vps", public_url: "", public_base_url: "", status: "running"}, "http://127.0.0.1:8080", "console.example.com", true);
 results.running_local = { hidden: boxLocal.hidden, links: collectLinks(boxLocal) };
 
-const boxCfReady = document.createElement("div");
-renderCardPortal(boxCfReady, {expose_mode: "trycloudflare", public_url: "https://ok.trycloudflare.com", access_url: "https://ok.trycloudflare.com", status: "running"}, "http://demo.host:7860", "demo.host", true);
-results.running_cf_ready = { hidden: boxCfReady.hidden, links: collectLinks(boxCfReady) };
-
-const boxCfPending = document.createElement("div");
-renderCardPortal(boxCfPending, {expose_mode: "trycloudflare", public_url: "", access_url: "http://0.0.0.0:7860", status: "running"}, "http://demo.host:7860", "demo.host", true);
-results.running_cf_pending = { hidden: boxCfPending.hidden, links: collectLinks(boxCfPending) };
+const boxVpsHttps = document.createElement("div");
+renderCardPortal(boxVpsHttps, {expose_mode: "vps", public_url: "https://h3.example.com", public_base_url: "https://h3.example.com", status: "running"}, "http://127.0.0.1:7860", "console.example.com", true);
+results.running_vps_https = { hidden: boxVpsHttps.hidden, links: collectLinks(boxVpsHttps) };
 return results;
 """)
         for st in ("idle", "starting", "waiting_drive_auth", "error", "stopping", "stopped"):
             self.assertTrue(result[st]["hidden"], st + " 状态不应展示通道入口")
             self.assertEqual(result[st]["links"], [], st + " 状态不应渲染任何访问链接")
         self.assertFalse(result["running_local"]["hidden"])
-        self.assertEqual(result["running_local"]["links"], ["http://demo.host:8080"])
-        self.assertFalse(result["running_cf_ready"]["hidden"])
-        self.assertEqual(result["running_cf_ready"]["links"], ["https://ok.trycloudflare.com", "http://demo.host:7860"])
-        self.assertFalse(result["running_cf_pending"]["hidden"])
-        self.assertEqual(result["running_cf_pending"]["links"], ["http://demo.host:7860"])
+        self.assertEqual(result["running_local"]["links"], ["http://127.0.0.1:8080"])
+        self.assertFalse(result["running_vps_https"]["hidden"])
+        self.assertEqual(result["running_vps_https"]["links"], ["https://h3.example.com"])
 
     def test_sort_priority_and_bubble_dedup(self):
         result = self._run_node("""

@@ -28,7 +28,7 @@ LEGACY_DEEPSEEK = {
     "init_build_cmd": "bash /content/vm/build.sh",
     "aria2_models": [],
     "start_cmd": "CTX=262144 bash /content/vm/boot.sh",
-    "expose_mode": "local",
+    "expose_mode": "vps",
 }
 
 
@@ -134,15 +134,16 @@ class DriveCacheBootstrapTests(CryoTestCase):
         self.assertIn("MODEL_CACHE=0", script)
         self.assertIn("mv -f /content/.dl_stage/0/model.gguf /content/demo/model.gguf", script)
 
-    def test_cloudflared_only_for_trycloudflare(self):
-        self.assertNotIn("cloudflared", self._script(expose_mode="local"))
-        self.assertIn("cloudflared tunnel --no-autoupdate --url", self._script(expose_mode="trycloudflare"))
+    def test_cloudflared_never_emitted_in_vps_mode(self):
+        self.assertNotIn("cloudflared", self._script(expose_mode="vps"))
+        self.assertNotIn("cloudflared", self._script(expose_mode="trycloudflare"))
 
 
 class DriveMountTests(CryoTestCase):
     def setUp(self):
         super().setUp()
         self.allow_public_https()
+        self.patch_env(CRYO_RCLONE_REMOTE="off")
         drive_mount.clear_all()
         self.addCleanup(drive_mount.clear_all)
 
@@ -189,7 +190,8 @@ class DriveMountTests(CryoTestCase):
             ok, _ = drive_mount.ensure_drive_mounted("demo", 180, seen.append, None)
         self.assertFalse(ok)
         self.assertIn("demo", drive_mount.UNCONSENTED)
-        with mock.patch.object(drive_mount, "begin") as begin, redirect_stdout(io.StringIO()):
+        with mock.patch.object(drive_mount, "try_rclone_mount", return_value=False), \
+                mock.patch.object(drive_mount, "begin") as begin, redirect_stdout(io.StringIO()):
             ok, detail = drive_mount.ensure_drive_mounted("demo", 180, None, None)
         self.assertFalse(ok)
         self.assertIn("跳过", detail)
@@ -276,10 +278,10 @@ class SnapshotAndGuardTests(CryoTestCase):
 
 
 class PageTemplateTests(CryoTestCase):
-    def test_page_uses_browser_hostname_and_drive_button(self):
+    def test_page_uses_loopback_portal_and_drive_button(self):
         page = web_console.PAGE
-        self.assertIn("window.location.hostname", page)
-        self.assertIn('replace("0.0.0.0", pageHost)', page)
+        self.assertIn("127.0.0.1:", page)
+        self.assertIn("public_base_url", page)
         self.assertIn("api/drive/", page)
         self.assertNotIn('"/api/', page)
         self.assertIn("已完成授权", page)

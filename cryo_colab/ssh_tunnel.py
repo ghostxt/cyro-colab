@@ -23,6 +23,6 @@ def ssh_identity() -> Path:
 
 def port_free(port: int) -> bool:
     sock = socket.socket()
-    try: sock.bind(("0.0.0.0", port)); return True
+    try: sock.bind(("127.0.0.1", port)); return True
     except OSError: return False
     finally: sock.close()

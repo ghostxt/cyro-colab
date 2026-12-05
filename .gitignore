@@ -31,4 +31,9 @@ htmlcov/
 # 本机部署脚本
 deploy.sh
 
-tmp
+# 本机/生产环境配置落档
+cryo-colab-env-config.md
+# impeccable 设计工具会话运行态
+.impeccable/questions/
+# 本地资产暂存（已有 tmp，建议改成目录形式）
+tmp/

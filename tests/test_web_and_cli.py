@@ -83,11 +83,12 @@ class WebEndpointTests(WebCliTestCase):
         self.assertNotIn("__WEB_PORT__", html)
         self.assertNotIn("innerHTML", html)
         self.assertNotIn("tactical-reticle", html)
-        for required in ("createElement", "textContent", '<textarea id="src"', 'id="expose"', 'id="note"',
-                         'id="g-starting"', 'id="g-rate"', "endpoints", "public_url", "trycloudflare.com", "60000",
+        for required in ("createElement", "textContent", '<textarea id="src"', 'id="expose"', 'id="pub-url"', 'id="note"',
+                         'id="g-starting"', 'id="g-rate"', "endpoints", "public_url", "public_base_url", "60000",
                          "Colab 总状态", "启动中的任务", "剩余 CU", "每小时消耗 CU", "添加项目", "项目列表",
                          "备注信息", "status_detail", "api/note/"):
             self.assertIn(required, html, required)
+        self.assertNotIn("trycloudflare.com", html)
         self.assertNotIn('"/api/', html)
 
     def test_web_ui_rejects_bad_host(self):
@@ -101,12 +102,12 @@ class WebEndpointTests(WebCliTestCase):
             return 0, "Current balance: 3.00\nUsage rate: 1.10/hr"
 
         apps = {
-            "demo": valid_cfg(expose_mode="local", local_port=8080, remote_port=8080),
-            "webui": valid_cfg(expose_mode="trycloudflare"),
+            "demo": valid_cfg(expose_mode="vps", local_port=8080, remote_port=8080),
+            "webui": valid_cfg(expose_mode="vps", public_base_url="https://h3.example.com"),
             "legacy": valid_cfg(expose_mode="", start_cmd="python3 app.py --port 7860"),
         }
         ctx = session_manager.get_or_create_context("webui")
-        ctx.public_url = "https://demo-ui.trycloudflare.com"
+        ctx.public_url = "https://h3.example.com"
         ctx.access_url = ctx.public_url
         ctx.status = "running"
         with mock.patch.object(web_console.colab_cli, "capture_colab", side_effect=fake), \
@@ -117,15 +118,17 @@ class WebEndpointTests(WebCliTestCase):
         self.assertIn("Usage rate", data["usage"])
         self.assertEqual(data["apps"], apps)
         self.assertEqual(data["endpoints"]["demo"], {
-            "expose_mode": "local", "local_url": "http://0.0.0.0:8080",
-            "public_url": "", "access_url": "http://0.0.0.0:8080", "status": "running", "last_message": "",
-            "stage": "", "drive_auth_url": "", "cache_state": "", "cache_note": "", "status_detail": "服务运行中"})
+            "expose_mode": "vps", "local_url": "http://127.0.0.1:8080", "public_base_url": "",
+            "public_url": "", "access_url": "http://127.0.0.1:8080", "status": "running", "last_message": "",
+            "stage": "", "drive_auth_url": "", "cache_state": "", "cache_note": "",
+            "idle_auto_stop": False, "idle_timeout_min": 20, "status_detail": "服务运行中"})
         self.assertEqual(data["endpoints"]["webui"], {
-            "expose_mode": "trycloudflare", "local_url": "http://0.0.0.0:8188",
-            "public_url": "https://demo-ui.trycloudflare.com",
-            "access_url": "https://demo-ui.trycloudflare.com", "status": "running", "last_message": "",
-            "stage": "", "drive_auth_url": "", "cache_state": "", "cache_note": "", "status_detail": "服务运行中"})
-        self.assertEqual(data["endpoints"]["legacy"]["expose_mode"], "trycloudflare")
+            "expose_mode": "vps", "local_url": "http://127.0.0.1:8188", "public_base_url": "https://h3.example.com",
+            "public_url": "https://h3.example.com",
+            "access_url": "https://h3.example.com", "status": "running", "last_message": "",
+            "stage": "", "drive_auth_url": "", "cache_state": "", "cache_note": "",
+            "idle_auto_stop": False, "idle_timeout_min": 20, "status_detail": "服务运行中"})
+        self.assertEqual(data["endpoints"]["legacy"]["expose_mode"], "vps")
         self.assertEqual(data["summary"], {
             "overall_status": "running", "starting_count": 0, "running_count": 2,
             "active_count": 1, "remaining_cu": 3.0, "hourly_cu": 1.1})
@@ -146,7 +149,7 @@ class WebEndpointTests(WebCliTestCase):
                 mock.patch.object(web_console.session_manager, "request_stop") as stop:
             detail = web_console.api_app_status("demo", request_headers())
             self.assertTrue(detail["session_alive"])
-            self.assertEqual(detail["endpoint"]["local_url"], "http://0.0.0.0:8080")
+            self.assertEqual(detail["endpoint"]["local_url"], "http://127.0.0.1:8080")
             self.assertEqual(web_console.api_delete("demo", request_headers()), {"status": "deleted"})
         stop.assert_called_once_with("demo")
         save.assert_called_once_with({})
@@ -159,10 +162,11 @@ class WebEndpointTests(WebCliTestCase):
                 mock.patch.object(web_console.config, "save_apps") as save:
             result = web_console.api_import(
                 web_console.ImportReq(app_name="demo", source="https://example.com/x.ipynb",
-                                      gpu="l4", use_ai=False, expose_mode=" TryCloudflare ", note=" 测试备注 "),
+                                      gpu="l4", use_ai=False, expose_mode=" TryCloudflare ",
+                                      public_base_url="https://h3.example.com/", note=" 测试备注 "),
                 request_headers())
-        self.assertEqual((result["status"], result["config"]["expose_mode"], result["config"]["note"]),
-                         ("ok", "trycloudflare", "测试备注"))
+        self.assertEqual((result["status"], result["config"]["expose_mode"], result["config"]["public_base_url"], result["config"]["note"]),
+                         ("ok", "vps", "https://h3.example.com", "测试备注"))
         save.assert_called_once_with({"demo": result["config"]})
 
     def test_api_import_rejects_invalid_expose_mode(self):

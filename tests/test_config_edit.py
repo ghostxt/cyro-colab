@@ -22,7 +22,7 @@ class ConfigEditTests(CryoTestCase):
         apps = {"demo": valid_cfg(gpu="L4", remote_port=8080, local_port=8080, max_cu_cap=5.0, note="旧")}
         payload = web_console.ConfigReq(config={
             "gpu": "g4", "remote_port": 7860, "local_port": 17860, "max_cu_cap": 20.0,
-            "idle_timeout_min": 30, "expose_mode": "trycloudflare",
+            "idle_timeout_min": 30, "expose_mode": "vps", "public_base_url": "https://h3.example.com",
             "cache_paths": ["/content/venv_h3"], "aria2_models": [],
             "start_cmd": "python3 app.py --port 7860", "note": "新备注",
         })
@@ -34,7 +34,8 @@ class ConfigEditTests(CryoTestCase):
         self.assertEqual(res["app_name"], "demo")
         self.assertEqual(res["config"]["gpu"], "G4")
         self.assertEqual((res["config"]["remote_port"], res["config"]["local_port"]), (7860, 17860))
-        self.assertEqual((res["config"]["max_cu_cap"], res["config"]["expose_mode"]), (20.0, "trycloudflare"))
+        self.assertEqual((res["config"]["max_cu_cap"], res["config"]["expose_mode"], res["config"]["public_base_url"]),
+                         (20.0, "vps", "https://h3.example.com"))
         self.assertEqual(saved["demo"]["note"], "新备注")
 
     def test_api_config_rejects_missing_app_and_invalid_fields(self):
@@ -88,9 +89,9 @@ class ConfigEditTests(CryoTestCase):
 
     def test_idle_auto_stop_default_and_api_live_toggle(self):
         cfg_default = web_console.config.normalize_cfg(valid_cfg(aria2_models=[]))
-        self.assertTrue(cfg_default["idle_auto_stop"])
-        cfg_off = web_console.config.normalize_cfg(valid_cfg(aria2_models=[], idle_auto_stop=False))
-        self.assertFalse(cfg_off["idle_auto_stop"])
+        self.assertFalse(cfg_default["idle_auto_stop"])
+        cfg_on = web_console.config.normalize_cfg(valid_cfg(aria2_models=[], idle_auto_stop=True))
+        self.assertTrue(cfg_on["idle_auto_stop"])
 
         self.addCleanup(session_manager.SESSION_REGISTRY.clear)
         apps = {"live": dict(cfg_default, idle_timeout_min=15)}
@@ -99,18 +100,27 @@ class ConfigEditTests(CryoTestCase):
         saved = {}
         with mock.patch.object(web_console.config, "load_apps", return_value=apps), \
                 mock.patch.object(web_console.config, "save_apps", side_effect=saved.update):
-            res = web_console.api_idle("live", web_console.IdleReq(idle_auto_stop=False, idle_timeout_min=25), _req())
-        self.assertFalse(res["idle_auto_stop"])
+            res = web_console.api_idle("live", web_console.IdleReq(idle_auto_stop=True, idle_timeout_min=25), _req())
+        self.assertTrue(res["idle_auto_stop"])
         self.assertEqual(res["idle_timeout_min"], 25)
         self.assertFalse(saved["live"]["idle_auto_stop"])
         self.assertEqual(saved["live"]["idle_timeout_min"], 25)
-        self.assertIs(ctx.idle_auto_stop, False)
+        self.assertIs(ctx.idle_auto_stop, True)
         self.assertEqual(ctx.idle_timeout_min, 25)
+        self.assertTrue(any("闲置自动关机已开启" in line for line in ctx.logs))
+
+        # 运行中关闭闲置自动关机同样立即生效
+        apps2 = {"live": dict(saved["live"])}
+        with mock.patch.object(web_console.config, "load_apps", return_value=apps2), \
+                mock.patch.object(web_console.config, "save_apps", side_effect=saved.update):
+            web_console.api_idle("live", web_console.IdleReq(idle_auto_stop=False, idle_timeout_min=10), _req())
+        self.assertIs(ctx.idle_auto_stop, False)
+        self.assertEqual(ctx.idle_timeout_min, 10)
         self.assertTrue(any("闲置自动关机已关闭" in line for line in ctx.logs))
 
         # api_config 编辑运行中实例时也实时同步闲置开关与阈值
-        apps2 = {"live": dict(saved["live"])}
-        with mock.patch.object(web_console.config, "load_apps", return_value=apps2), \
+        apps3 = {"live": dict(saved["live"])}
+        with mock.patch.object(web_console.config, "load_apps", return_value=apps3), \
                 mock.patch.object(web_console.config, "save_apps", side_effect=saved.update):
             web_console.api_config("live", web_console.ConfigReq(config={"idle_auto_stop": True, "idle_timeout_min": 10}), _req())
         self.assertIs(ctx.idle_auto_stop, True)

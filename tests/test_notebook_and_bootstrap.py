@@ -177,15 +177,13 @@ class StaticParserTests(CryoTestCase):
         with self.assertRaises(ValueError):
             notebook_parser.parse_ipynb_static(notebook(), "P100")
 
-    def test_expose_mode_follows_detected_service(self):
+    def test_expose_mode_always_normalizes_to_vps(self):
         self.allow_public_https()
-        cases = {"llama-server -m /content/m.gguf": "local", "vllm serve org/model": "local",
-                 "python3 main.py --port 8188": "trycloudflare", "python3 app.py": "trycloudflare",
-                 "python3 webui.py --port 7860": "trycloudflare", "echo hello": "trycloudflare"}
-        for line, expected in cases.items():
-            self.assertEqual(notebook_parser.parse_ipynb_static(notebook(line))["expose_mode"], expected, line)
+        for line in ("llama-server -m /content/m.gguf", "vllm serve org/model",
+                     "python3 main.py --port 8188", "python3 app.py", "echo hello"):
+            self.assertEqual(notebook_parser.parse_ipynb_static(notebook(line))["expose_mode"], "vps", line)
         direct = notebook_parser.parse_ipynb_static({"gpu": "G4", "start_cmd": "bash boot.sh", "remote_port": 18080}, "")
-        self.assertEqual((direct["gpu"], direct["remote_port"], direct["expose_mode"]), ("G4", 18080, "local"))
+        self.assertEqual((direct["gpu"], direct["remote_port"], direct["expose_mode"]), ("G4", 18080, "vps"))
 
 
 class LlmParserTests(CryoTestCase):
@@ -206,7 +204,7 @@ class LlmParserTests(CryoTestCase):
             cfg = notebook_parser.parse_ipynb_llm(notebook("python main.py --port 8000"), "t4")
         self.assertEqual((cfg["remote_port"], cfg["gpu"]), (9999, "T4"))
         self.assertEqual((cfg["work_dir"], cfg["start_cmd"]), ("/content/app", "vllm serve org/model --port 9999"))
-        self.assertEqual(cfg["expose_mode"], "local")
+        self.assertEqual(cfg["expose_mode"], "vps")
         with mock.patch("urllib.request.urlopen", side_effect=OSError("network down")), \
                 contextlib.redirect_stdout(io.StringIO()):
             cfg = notebook_parser.parse_ipynb_llm(notebook("python main.py --port 8000"), "L4")
@@ -325,19 +323,10 @@ class BootstrapTests(CryoTestCase):
         stamps = [re.search(r"^STAMP=([0-9a-f]{16})$", script, re.M).group(1) for script in stamp_scripts]
         self.assertEqual(len(set(stamps)), len(stamps))
 
-    def test_cloudflared_tunnel_only_when_expose_mode_is_trycloudflare(self):
+    def test_bootstrap_never_installs_cloudflared_even_for_legacy_mode(self):
         script = self._generate(cfg=valid_cfg(expose_mode="trycloudflare"))
-        assert_contains(self, script, (
-            "if ! command -v cloudflared > /dev/null 2>&1; then",
-            "curl -fsSL --retry 3 -o /usr/local/bin/cloudflared",
-            "cloudflared-linux-amd64 && chmod +x /usr/local/bin/cloudflared",
-            "rm -f /content/cryo_tunnel.log && nohup cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8188",
-            "> /content/cryo_tunnel.log 2>&1 < /dev/null &",
-            "grep -Eo 'https://[a-zA-Z0-9-]+\\.trycloudflare\\.com'", "printf '%s\\n' \"$PUBLIC_URL\" > /content/.public_url",
-            "TUNNEL_PENDING",
-        ))
-        self.assertLess(script.index("nohup bash /content/cryo_start.sh"), script.index("nohup cloudflared"))
-        self.assertNotIn("exit 1", script.split("command -v cloudflared", 1)[1].split("touch /content/.boot_done")[0])
+        self.assertNotIn("cloudflared", script)
+        self.assertNotIn("/content/.public_url", script)
         self.assertNotIn("cloudflared", self._generate(cfg=valid_cfg()))
 
     def test_bootstrap_rejects_bad_name_and_cfg(self):

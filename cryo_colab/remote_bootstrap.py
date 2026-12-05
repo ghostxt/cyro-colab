@@ -9,9 +9,11 @@ from . import config
 
 DRIVE_MIN_FREE_KB = 5 * 1024 * 1024  # Drive 剩余空间低于 5GB 时不做模型缓存，避免写满报错
 TAR_EXCLUDES = ("*.safetensors", "*.gguf", "*.ckpt", "*.pth", "*.pt", "*.bin", "*.onnx", "*.tar.gz")
-PUBLIC_URL_PROBE = ("from pathlib import Path\n"
-                    "for p in ('/content/.public_url', '/content/cryo_tunnel.log'):\n"
-                    "    if Path(p).exists(): print(Path(p).read_text(errors='replace')[-8192:])\n")
+GPU_PEAK_CONSUMER_PY = (
+    "import os, pathlib, sys\np, t = pathlib.Path('/tmp/.gpu_peak'), pathlib.Path('/tmp/.gpu_peak.w')\n"
+    "for line in sys.stdin:\n s = line.strip()\n if not s.isdigit(): continue\n v = int(s)\n"
+    " try: cur = int(p.read_text().strip() or 0)\n except OSError: cur = -1\n"
+    " if v > cur: t.write_text(str(v)); os.replace(t, p)\n")
 
 
 def boot_probe_code(wait_sec: int = 40) -> str:
@@ -27,13 +29,14 @@ def boot_probe_code(wait_sec: int = 40) -> str:
         "  if os.path.getmtime('/content/res/fetch.log') > (os.path.getmtime('/content/res/timeline.txt') if a else 0) + 2:\n"
         "   a += _t('/content/res/fetch.log', 600).strip().splitlines()[-1:]\n"
         " except OSError: pass\n"
+        " if not a: a = [ln[-200:] for ln in _t('/content/cryo_service.log', 2000).replace('\\r', '\\n').strip().splitlines()[-1:]]\n"
         " return ' · '.join(a)\n"
         "def _alive():\n"
         " try: return subprocess.run(['pgrep','-f','/content/bootstrap.sh'], capture_output=True).returncode == 0\n"
         " except OSError: return True\n"
         "def _fail(reason):\n"
         " print('BOOT_FAILED ' + reason); print('stage=' + _t('/content/.boot_stage', 40).strip())\n"
-        " for _p in ('/content/boot.log','/content/cryo_service.log','/content/res/timeline.txt','/content/res/fetch.log',\n"
+        " for _p in ('/content/boot.log','/content/cryo_service.log','/content/h3_drive_sync.log','/tmp/rclone.log','/content/res/timeline.txt','/content/res/fetch.log',\n"
         "            '/content/res/server.log','/content/res/build.txt','/content/res/build_cmake.log','/content/res/build_make.log'):\n"
         "  if os.path.exists(_p): print('--- ' + _p); print(_t(_p))\n"
         "end = time.time() + " + str(int(wait_sec)) + "\n"
@@ -107,33 +110,6 @@ def _new_heredoc_tag(prefix: str, body: str) -> str:
     if tag in body:
         raise ValueError("heredoc 分界符碰撞，拒绝生成")
     return tag
-
-
-def _cloudflared_tunnel_lines(remote_port: int) -> List[str]:
-    """补齐 cloudflared、拉起临时公网隧道并轮询日志；约 15s 未拿到地址只记待定，不中断引导。"""
-    return [
-        "if ! command -v cloudflared > /dev/null 2>&1; then",
-        "  curl -fsSL --retry 3 -o /usr/local/bin/cloudflared "
-        "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 "
-        "&& chmod +x /usr/local/bin/cloudflared || echo CLOUDFLARED_INSTALL_FAILED",
-        "fi",
-        "rm -f /content/.public_url",
-        "rm -f /content/cryo_tunnel.log && nohup cloudflared tunnel --no-autoupdate --url "
-        + shlex.quote("http://127.0.0.1:" + str(remote_port)) + " > /content/cryo_tunnel.log 2>&1 < /dev/null &",
-        "PUBLIC_URL=",
-        "for _ in $(seq 1 15); do",
-        "  PUBLIC_URL=$(grep -Eo 'https://[a-zA-Z0-9-]+\\.trycloudflare\\.com' "
-        "/content/cryo_tunnel.log 2>/dev/null | head -n 1 || true)",
-        "  if [ -n \"$PUBLIC_URL\" ]; then break; fi",
-        "  sleep 1",
-        "done",
-        "if [ -n \"$PUBLIC_URL\" ]; then",
-        "  printf '%s\\n' \"$PUBLIC_URL\" > /content/.public_url",
-        "  echo TUNNEL_READY",
-        "else",
-        "  echo TUNNEL_PENDING",
-        "fi",
-    ]
 
 
 def _drive_lines(cache_dir: str, cache_models: bool) -> List[str]:
@@ -308,39 +284,31 @@ def generate_remote_bootstrap(app_name: str, cfg: dict) -> str:
     add("SVC_PID=$!")
     add("stage wait_service")
     add("sleep 3")
-    add("if ! kill -0 \"$SVC_PID\" 2>/dev/null; then")
-    add("  echo SERVICE_EXITED")
-    add("  tail -n 50 /content/cryo_service.log || true")
-    add("  exit 1")
-    add("fi")
+    add("if ! kill -0 \"$SVC_PID\" 2>/dev/null; then echo SERVICE_EXITED; tail -n 50 /content/cryo_service.log || true; exit 1; fi")
     add("READY_OK=0")
     add("for _ in $(seq 1 " + str(max(1, int(cfg["ready_timeout_sec"]) // 2)) + "); do")
-    health = shlex.quote("http://127.0.0.1:" + str(port) + "/health")
-    root = shlex.quote("http://127.0.0.1:" + str(port))
-    add("  if curl -fsS " + health + " >/dev/null 2>&1 || curl -fsS " + root + " >/dev/null 2>&1; then"
-        " READY_OK=1; break; fi")
-    add("  kill -0 \"$SVC_PID\" 2>/dev/null || { echo SERVICE_EXITED; tail -n 50 "
-        "/content/cryo_service.log || true; exit 1; }")
+    health, root = shlex.quote("http://127.0.0.1:" + str(port) + "/health"), shlex.quote("http://127.0.0.1:" + str(port))
+    add("  if curl -fsS " + health + " >/dev/null 2>&1 || curl -fsS " + root + " >/dev/null 2>&1; then READY_OK=1; break; fi")
+    add("  kill -0 \"$SVC_PID\" 2>/dev/null || { echo SERVICE_EXITED; tail -n 50 /content/cryo_service.log || true; exit 1; }")
     add("  sleep 2")
     add("done")
     add("if [ \"$READY_OK\" != 1 ]; then")
     add("  echo \"SERVICE_NOT_READY timeout=" + str(int(cfg["ready_timeout_sec"])) + "s\"")
-    add("  tail -n 20 /content/res/timeline.txt 2>/dev/null || true")
-    add("  tail -n 80 /content/cryo_service.log || true")
-    add("  exit 1")
+    add("  tail -n 20 /content/res/timeline.txt 2>/dev/null || true; tail -n 80 /content/cryo_service.log || true; exit 1")
     add("fi")
-    if cfg["expose_mode"] == "trycloudflare":
-        lines.extend(_cloudflared_tunnel_lines(port))
     add("if [ \"$DRIVE_READY\" = 1 ] && { [ \"$RESTORED\" = 0 ] || [ \"$NEED_MODEL_SAVE\" = 1 ]; }; then")
     add("  if [ \"$RESTORED\" = 0 ]; then cat >> /content/cryo_cache_save.sh << 'CRYO_WSAVE_EOF'")
     add("echo STAGE:cache_save")
     lines.extend(_cache_tar_lines(work_dir, cfg["cache_paths"]))
     add("CRYO_WSAVE_EOF\n  fi")
-    add("  echo 'printf \"%s\" \"$([ \"$CACHE_OK\" = 1 ] && echo done || echo failed)\" > /content/.cache_state'"
-        " >> /content/cryo_cache_save.sh")
+    add("  echo 'printf \"%s\" \"$([ \"$CACHE_OK\" = 1 ] && echo done || echo failed)\" > /content/.cache_state' >> /content/cryo_cache_save.sh")
     add("  printf 'saving' > /content/.cache_state")
     add("  setsid nohup bash /content/cryo_cache_save.sh >/content/cryo_cache.log 2>&1 < /dev/null &")
     add("fi")
+    add("rm -f /tmp/.gpu_peak /tmp/.gpu_peak.w /tmp/.gpu_peak.r")
+    add("setsid nohup bash -c " + shlex.quote(
+        "nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits -l 5 2>/dev/null | python3 -c "
+        + shlex.quote(GPU_PEAK_CONSUMER_PY)) + " >/dev/null 2>&1 < /dev/null &")
     add("stage ready")
     add("touch /content/.boot_done")
     add("echo BOOTSTRAP_DONE")
