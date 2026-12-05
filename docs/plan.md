@@ -135,8 +135,8 @@ curl -H "X-Cryo-Token: <启动时终端打印的 token>" http://127.0.0.1:9000/a
 cryo-colab/
 ├── pyproject.toml              # 包元数据、cryo-colab 命令、setuptools 包/模块声明
 ├── CryoColab.py                # < 80 行薄入口，重导出并代理 patch
-├── plan.md                     # 本方案与嵌入入口代码
-├── CHANGELOG.md                # 版本变更、安全加固与缺陷修复记录
+├── docs/plan.md                # 本方案与嵌入入口代码
+├── docs/CHANGELOG.md           # 版本变更、安全加固与缺陷修复记录
 ├── Caddyfile.example           # 开源 Caddy 2 自动化 HTTPS 反代模板
 ├── nginx.conf.example          # Nginx 干净 HTTPS 反代与按 IP 登录限速模板
 ├── cryo_colab/
@@ -200,7 +200,7 @@ build-backend = "setuptools.build_meta"
 name = "cryo-colab"
 version = "0.1.0"
 description = "google-colab-cli 0.7.5 封装：Notebook 导入、远端缓存构建、SSH 隧道保活与 Web 控制台"
-readme = "plan.md"
+readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "CryoColab" }]

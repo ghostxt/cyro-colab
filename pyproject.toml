@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "cryo-colab"
 version = "0.1.0"
 description = "google-colab-cli 0.7.5 封装：Notebook 导入、远端缓存构建、SSH 隧道保活与 Web 控制台"
-readme = "plan.md"
+readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "CryoColab" }]

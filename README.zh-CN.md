@@ -4,7 +4,7 @@
 
 `CryoColab` 是基于 `google-colab-cli 0.7.5` 的模块化 Colab 算力与应用管理工具，提供 **Notebook 一键解析导入**、**远端首次构建与云盘缓存加速**、**SSH 隧道与防烧钱看门狗保活** 以及 **本地 Web 可视化控制台**。
 
-完整架构与核实细节见 [plan.md](./plan.md)，版本变更记录见 [CHANGELOG.md](./CHANGELOG.md)。
+完整架构与核实细节见 [docs/plan.md](./docs/plan.md)，版本变更记录见 [docs/CHANGELOG.md](./docs/CHANGELOG.md)。
 
 ---
 
@@ -16,8 +16,7 @@ cryo-colab/
 ├── CryoColab.py                # < 80 行薄入口，重导出公开 API 并支持属性代理
 ├── README.md                   # English README（快速上手、架构说明与排障归因指南）
 ├── README.zh-CN.md             # 中文说明（本文件）
-├── CHANGELOG.md                # 版本变更、安全加固与缺陷修复记录
-├── plan.md                     # 外部依赖核实报告、完整模块化设计契约与嵌入入口源码
+├── docs/                       # 设计与历史文档：plan.md、CHANGELOG.md、DESIGN.md、PRODUCT.md
 ├── Caddyfile.example           # 开源 Caddy 2 自动化 HTTPS 反代模板（兼容机场代理与直连）
 ├── nginx.conf.example          # Nginx 干净 HTTPS 反代模板（支持根路径与 /cryo/ 子路径，无需 sub_filter）
 ├── assets/                     # 内置应用配置样例（deepseek-v4.1 / minimax-h3 / qwen3.8-27b）
@@ -148,12 +147,12 @@ cryo-colab web
 ```bash
 python3 -B -W error -m unittest discover -s tests -p "test_*.py" -v
 ```
-- **判为 `[实现 Bug]`**：代码行为偏离了 [plan.md 第 5 节](./plan.md) 已声明的模块契约，能够直接针对现有函数写出一个失败的单元测试用例。
+- **判为 `[实现 Bug]`**：代码行为偏离了 [docs/plan.md 第 5 节](./docs/plan.md) 已声明的模块契约，能够直接针对现有函数写出一个失败的单元测试用例。
   - *示例*：某特殊格式的 `wget` 行未被 `_extract_dl_entry` 提取；某异常分支未触发 `safe_stop_session`。
   - *处理*：在 `tests/` 中新增复现单测，修改对应子模块实现使其通过。
 - **判为 `[设计缺陷]`**：代码与单测 100% 符合文档契约，但现有架构、状态机或并发协议在真实场景下不自洽或存在未覆盖的模型边界。
   - *示例*：若未来需要“单台 Colab VM 同时运行多个不同应用并在单个 SSH 隧道复用多端口”，当前 `1 app_name = 1 colab session` 的 1:1 模型无法支撑。
-  - *处理*：先修改 `plan.md` 的架构契约与数据模型，再同步修改子模块与测试。
+  - *处理*：先修改 `docs/plan.md` 的架构契约与数据模型，再同步修改子模块与测试。
 
 ### 4.2 远端与本地诊断埋点速查表
 

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""CryoColab 薄入口、模块化源码结构与 plan.md 一致性测试。
+"""CryoColab 薄入口、模块化源码结构与 docs/plan.md 一致性测试。
 
 本文件只做导入、属性代理与静态文本检查；所有外部命令仍由其他按模块拆分的测试
 用 unittest.mock 隔离，不下载模型、不创建真实 Colab/SSH 子进程。
@@ -198,7 +198,7 @@ class SourceStructureTests(unittest.TestCase):
         self.assertEqual(data["project"]["scripts"]["cryo-colab"], "cryo_colab.cli:main")
         self.assertEqual(data["tool"]["setuptools"]["packages"], ["cryo_colab"])
         self.assertEqual(("CryoColab" in data["tool"]["setuptools"]["py-modules"], data["project"]["readme"]),
-                         (True, "plan.md"))
+                         (True, "README.md"))
 
 
 class ExposeModeContractTests(unittest.TestCase):
@@ -235,10 +235,10 @@ class ExposeModeContractTests(unittest.TestCase):
 
 
 class PlanDocumentationTests(unittest.TestCase):
-    """校验 plan.md 与模块化实现、已核实命令保持一致。"""
+    """校验 docs/plan.md 与模块化实现、已核实命令保持一致。"""
 
     def plan_text(self):
-        return (REPO_ROOT / "plan.md").read_text(encoding="utf-8")
+        return (REPO_ROOT / "docs" / "plan.md").read_text(encoding="utf-8")
 
     def bash_blocks(self, text):
         return re.findall(r"^```bash\n(.*?)\n```$", text, flags=re.MULTILINE | re.DOTALL)

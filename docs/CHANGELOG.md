@@ -13,8 +13,8 @@
 - **前端相对路径与 `CRYO_ROOT_PATH` 子路径反代支持**：
   - 控制台与登录页全部 API 请求改为相对路径（如 `api/status`、`api/auth/login`），内置无尾斜杠自动补齐逻辑。
   - 新增 `RootPathMiddleware` ASGI 中间件与 `CRYO_ROOT_PATH` / `X-Forwarded-Prefix` 适配，同时兼容 Nginx 剥离前缀与原样透传两种干净反代写法（无需 `sub_filter`）。
-- **反向代理配置模板**：新增 [nginx.conf.example](./nginx.conf.example)（含防点击劫持安全头、HSTS 与按 IP 登录限速）与 [Caddyfile.example](./Caddyfile.example)（针对机场代理优化的标准 443 直签证书与关闭 UDP `h3` 配置）。
-- **新增测试套件**：新增 [tests/test_user_store.py](./tests/test_user_store.py)、[tests/test_auth_web_and_cli.py](./tests/test_auth_web_and_cli.py)、[tests/test_launch_resilience.py](./tests/test_launch_resilience.py)。
+- **反向代理配置模板**：新增 [nginx.conf.example](../nginx.conf.example)（含防点击劫持安全头、HSTS 与按 IP 登录限速）与 [Caddyfile.example](../Caddyfile.example)（针对机场代理优化的标准 443 直签证书与关闭 UDP `h3` 配置）。
+- **新增测试套件**：新增 [tests/test_user_store.py](../tests/test_user_store.py)、[tests/test_auth_web_and_cli.py](../tests/test_auth_web_and_cli.py)、[tests/test_launch_resilience.py](../tests/test_launch_resilience.py)。
 
 - **Web 控制台布局与交互优化（`web_page.py`、`web_page_styles.py`、`auth_page.py`）**：
   - 保留漫画战术视觉风格，压缩顶栏字号与账号胶囊实现桌面单行排布，首屏可见项目提升至 2 张以上；移动端 `<=680px` 取消斜切/旋转并补齐 `min-width: 0` 消除窄屏溢出。

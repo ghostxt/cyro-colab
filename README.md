@@ -7,7 +7,7 @@ English | **[中文](./README.zh-CN.md)**
 
 **CryoColab** is a modular compute & app manager for Google Colab, built on top of `google-colab-cli 0.7.5`. It provides **one-click Notebook import**, **remote first-build with a two-layer Drive cache**, **SSH tunneling with a cost-watchdog** (always scale back to 0 CU when idle), and a **multi-user web console** designed to sit behind an HTTPS reverse proxy on your own VPS.
 
-Full architecture notes live in [plan.md](./plan.md); release history lives in [CHANGELOG.md](./CHANGELOG.md).
+Full architecture notes live in [docs/plan.md](./docs/plan.md); release history lives in [docs/CHANGELOG.md](./docs/CHANGELOG.md).
 
 ---
 
@@ -45,8 +45,7 @@ cryo-colab/
 ├── CryoColab.py                # < 80-line thin entry: re-exports the public API
 ├── README.md                   # This file
 ├── README.zh-CN.md             # 中文说明
-├── CHANGELOG.md                # Version history, security hardening and bug fixes
-├── plan.md                     # Dependency verification report & full modular design contract
+├── docs/                       # Design & history docs: plan.md, CHANGELOG.md, DESIGN.md, PRODUCT.md
 ├── Caddyfile.example           # Caddy 2 automatic-HTTPS reverse proxy template
 ├── nginx.conf.example          # Nginx HTTPS reverse proxy template (root or /cryo/ sub-path, no sub_filter)
 ├── assets/                     # Built-in app config samples (deepseek-v4.1 / minimax-h3 / qwen3.8-27b)
@@ -188,12 +187,12 @@ When something breaks on a real machine or during feature development, classify 
 python3 -B -W error -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-- **`[Implementation Bug]`**: the code deviates from the module contracts declared in [plan.md §5](./plan.md), and you can write a failing unit test against the existing functions.
+- **`[Implementation Bug]`**: the code deviates from the module contracts declared in [docs/plan.md §5](./docs/plan.md), and you can write a failing unit test against the existing functions.
   - *Example*: a specially formatted `wget` line isn't extracted by `_extract_dl_entry`.
   - *Action*: add a reproducing test in `tests/`, then fix the submodule implementation.
 - **`[Design Flaw]`**: code and tests match the documented contract 100%, but the architecture, state machine, or concurrency protocol is inconsistent under real-world conditions.
   - *Example*: running multiple apps on a single Colab VM behind one multiplexed SSH tunnel — the current `1 app_name = 1 colab session` model cannot support it.
-  - *Action*: update the architecture contract in `plan.md` first, then sync the modules and tests.
+  - *Action*: update the architecture contract in `docs/plan.md` first, then sync the modules and tests.
 
 ### Diagnostic markers cheat sheet
 
