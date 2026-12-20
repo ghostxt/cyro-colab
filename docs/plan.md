@@ -216,7 +216,7 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-web = ["fastapi", "uvicorn", "pydantic"]
+web = ["fastapi", "uvicorn", "pydantic", "websockets"]
 
 [project.scripts]
 cryo-colab = "cryo_colab.cli:main"
@@ -471,6 +471,8 @@ _OWNER_MODULES = (
     cryo_colab.user_store,
     cryo_colab.auth_web,
     cryo_colab.auth_page,
+    cryo_colab.kaggle_cli,
+    cryo_colab.kaggle_bridge,
 )
 _EXTRA_PRIVATE_EXPORTS = {"_STOPPING", "_lifespan", "_thread_launch"}
 _OWNERS = {}

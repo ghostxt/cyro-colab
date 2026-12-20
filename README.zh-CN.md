@@ -19,11 +19,14 @@ cryo-colab/
 ├── docs/                       # 设计与历史文档：plan.md、CHANGELOG.md、DESIGN.md、PRODUCT.md
 ├── Caddyfile.example           # 开源 Caddy 2 自动化 HTTPS 反代模板（兼容机场代理与直连）
 ├── nginx.conf.example          # Nginx 干净 HTTPS 反代模板（支持根路径与 /cryo/ 子路径，无需 sub_filter）
-├── assets/                     # 内置应用配置样例（deepseek-v4.1 / minimax-h3 / qwen3.8-27b）
+├── assets/                     # 内置应用配置样例（deepseek-v4.1 / minimax-h3 / qwen3.8-27b / qwen2.5-32b-kaggle / qwen2.5-7b-kaggle）
 ├── cryo_colab/
 │   ├── __init__.py             # 包级公开 API 统一导出
-│   ├── config.py               # 常量、DEFAULT_APPS、apps.json 原子读写、名称/GPU/expose_mode/公网 HTTPS 校验
+│   ├── config.py               # 常量、DEFAULT_APPS、apps.json 原子读写、provider/GPU/expose_mode/公网 HTTPS 校验
+│   ├── config_migrations.py    # 历史版本 apps.json 坏字段就地迁移
 │   ├── colab_cli.py            # google-colab-cli 0.7.5 子进程适配、stdin 执行与 sessions/usage 解析
+│   ├── kaggle_cli.py           # Kaggle 免费层 CLI 适配、kernel-metadata 生成、容器入口渲染与周配额本地账本
+│   ├── kaggle_bridge.py        # Kaggle 反向 WSS 桥接、租约鉴权、OpenSSH ControlMaster 与自毁看门狗
 │   ├── notebook_parser.py      # 模块 1：Notebook (.ipynb) 静态正则与可选 LLM 智能解析转换器
 │   ├── remote_bootstrap.py     # 模块 2：llama.cpp 资产解析、双层云盘缓存与引导脚本生成
 │   ├── session_manager.py      # 模块 3：SSH 隧道、看门狗保活、访问地址、每实例启动日志与会话生命周期管理

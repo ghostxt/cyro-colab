@@ -211,7 +211,7 @@ function syncGaugeActive() {
 }
 function renderList(res) {
   const root = byId("apps"), eps = res.endpoints || {}, act = res.active_sessions || [], apps = res.apps || {};
-  const allNames = sortAppNames(Object.keys(apps), eps, act), q = searchQuery.trim().toLowerCase();
+  const allNames = sortAppNames(Object.keys(apps), eps, act).filter(function (name) { return ((apps[name] || {}).provider || "colab") === activeDeck; }), q = searchQuery.trim().toLowerCase();
   let cRun = 0, cStart = 0, cErr = 0;
   allNames.forEach(function (name) {
     const st = (eps[name] || {}).status || "idle", running = act.indexOf(name) >= 0 || st === "running";
@@ -231,7 +231,7 @@ function renderList(res) {
   syncGaugeActive();
   let emptyEl = root.querySelector(":scope > .empty-callout");
   if (!names.length) {
-    const emptyMsg = allNames.length ? "当前筛选或搜索条件下无匹配实例。" : "小队空缺！点击右上角「+ 添加项目」导入 Notebook 或 JSON 召唤算力实例。";
+    const emptyMsg = allNames.length ? "当前筛选或搜索条件下无匹配实例。" : (activeDeck === "kaggle" ? "Kaggle 免费卡组空缺！点击右上角「+ 添加项目」导入双卡 T4x2 预设 JSON，或点击标题卡组切回 Colab。" : "小队空缺！点击右上角「+ 添加项目」导入 Notebook 或 JSON 召唤算力实例。");
     if (!emptyEl) { emptyEl = document.createElement("div"); emptyEl.className = "empty-callout"; root.appendChild(emptyEl); }
     if (emptyEl.textContent !== emptyMsg) emptyEl.textContent = emptyMsg;
     root.querySelectorAll(":scope > .raid-card").forEach(function (c) { c.remove(); }); return;
@@ -247,32 +247,8 @@ function renderList(res) {
   });
   existingCards.forEach(function (el) { el.remove(); });
 }
-function renderSummary(res) {
-  const sum = res.summary || {}, starting = Number(sum.starting_count || 0), running = Number(sum.running_count || 0), active = Number(sum.active_count || (res.active_sessions || []).length || 0);
-  const dot = byId("stat-dot"), overallEl = byId("stat-overall"), overallSub = byId("stat-overall-sub");
-  const dotCls = "star-dot " + (starting > 0 ? "starting" : (running > 0 ? "running" : "")); if (dot.className !== dotCls) dot.className = dotCls;
-  const oText = starting > 0 ? "CHARGING!" : (running > 0 ? "ALL-OUT RAID" : "HIDEOUT IDLE");
-  const oSub = starting > 0 ? (starting + " 引导 · " + running + " 在线") : (running > 0 ? (running + " 台 GPU 火力全开") : "0 CU 零消耗待命");
-  if (overallEl.textContent !== oText) overallEl.textContent = oText; if (overallSub.textContent !== oSub) overallSub.textContent = oSub;
-  const sTag = byId("stat-sessions-tag"), rTag = byId("stat-running-tag"), sStarting = byId("stat-starting");
-  if (sTag.textContent !== active + " 会话") sTag.textContent = active + " 会话"; if (rTag.textContent !== running + " 运行中") rTag.textContent = running + " 运行中"; if (sStarting.textContent !== starting + " TASK") sStarting.textContent = starting + " TASK";
-  const startingNames = Object.keys(res.endpoints || {}).filter(function (k) { const st = res.endpoints[k].status; return st === "starting" || st === "waiting_drive_auth"; });
-  const sSubEl = byId("stat-starting-sub"), sSubText = startingNames.length ? ("筛选: " + startingNames.join(", ")) : "当前无冷启动任务";
-  if (sSubEl.textContent !== sSubText) sSubEl.textContent = sSubText;
-  const cu = sum.remaining_cu, rate = sum.hourly_cu, spBar = byId("sp-bar"), cuEl = byId("stat-cu"), rateEl = byId("stat-rate");
-  if (cu !== null && cu !== undefined) rollNumber(cuEl, Number(cu), 2, " CU"); else if (cuEl.textContent !== "-- CU") cuEl.textContent = "-- CU";
-  const spTransform = "scaleX(" + (((cu !== null && cu !== undefined) ? Math.max(4, Math.min(100, Number(cu))) : 100) / 100) + ")", spCls = "sp-fill" + ((cu !== null && cu !== undefined && cu <= 2.0) ? " low" : "");
-  if (spBar.style.transform !== spTransform) spBar.style.transform = spTransform; if (spBar.className !== spCls) spBar.className = spCls;
-  const cuSubEl = byId("stat-cu-sub"), cuSubText = (cu !== null && cu !== undefined && cu <= 0.5) ? "SP 见底 (<= 0.50 CU)，已锁定启动" : "展开 colab usage 账单";
-  if (cuSubEl.textContent !== cuSubText) cuSubEl.textContent = cuSubText;
-  if (rate !== null && rate !== undefined) rollNumber(rateEl, Number(rate), 2, " /HR"); else if (rateEl.textContent !== "0.00 /HR") rateEl.textContent = "0.00 /HR";
-  const rateSubEl = byId("stat-rate-sub"), rateSubText = (rate && cu && rate > 0) ? ("预计可战 " + (Number(cu) / Number(rate)).toFixed(1) + "h") : "当前 0 燃耗";
-  if (rateSubEl.textContent !== rateSubText) rateSubEl.textContent = rateSubText;
-}
 async function refresh() {
-  const res = await api("api/status"); lastStatusRes = res;
-  const uEl = byId("usage"), sEl = byId("sessions"), uText = res.usage || "（启动忙或暂无输出）", sText = res.sessions || "（无活跃会话）";
-  if (uEl.textContent !== uText) uEl.textContent = uText; if (sEl.textContent !== sText) sEl.textContent = sText;
+  const res = await api("api/status"); lastStatusRes = res; syncRawSnapshot(res);
   byId("sync-time").textContent = "SYNC " + new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
   renderSummary(res); renderList(res);
   const anySaving = Object.keys(res.endpoints || {}).some(function (k) { return (res.endpoints[k] || {}).cache_state === "saving"; });
@@ -280,15 +256,19 @@ async function refresh() {
 }
 function showEditErr(msg) { const fb = byId("ed-feedback"); fb.hidden = !msg; fb.className = "comic-toast"; fb.textContent = msg || ""; }
 function fillEditForm(c) {
-  c = c || {}; byId("ed-gpu").value = c.gpu || "L4"; byId("ed-expose").value = "vps"; byId("ed-pub-url").value = c.public_base_url || ""; byId("ed-work").value = c.work_dir || "/content/app";
-  byId("ed-rport").value = c.remote_port || 7860; byId("ed-lport").value = c.local_port || c.remote_port || 7860; byId("ed-cap").value = c.max_cu_cap !== undefined ? c.max_cu_cap : 5; byId("ed-idle").value = c.idle_timeout_min || 20;
-  byId("ed-idle-auto").checked = Boolean(c.idle_auto_stop); byId("ed-ready").value = c.ready_timeout_sec || 300; byId("ed-dwait").value = c.drive_auth_wait_sec !== undefined ? c.drive_auth_wait_sec : 180; byId("ed-drive").checked = c.mount_drive !== false; byId("ed-mcache").checked = c.cache_models_to_drive !== false;
-  byId("ed-note").value = c.note || ""; byId("ed-cpaths").value = (c.cache_paths || []).join("\n"); byId("ed-models").value = (c.aria2_models || []).join("\n");
+  c = c || {}; const prov = c.provider === "kaggle" ? "kaggle" : "colab";
+  byId("ed-provider").value = prov; syncGpuSelect(byId("ed-gpu"), prov, c.gpu || (prov === "kaggle" ? "T4x2" : "L4"), false);
+  byId("ed-expose").value = "vps"; byId("ed-pub-url").value = c.public_base_url || ""; byId("ed-work").value = c.work_dir || "/content/app";
+  byId("ed-rport").value = c.remote_port || 7860; byId("ed-lport").value = c.local_port || c.remote_port || 7860;
+  byId("ed-cap").value = c.max_cu_cap !== undefined ? c.max_cu_cap : (prov === "kaggle" ? 0 : 5);
+  byId("ed-run-hours").value = c.max_run_hours !== undefined ? c.max_run_hours : (prov === "kaggle" ? 4 : 0);
+  byId("ed-idle").value = c.idle_timeout_min || 20; byId("ed-idle-auto").checked = Boolean(c.idle_auto_stop); byId("ed-ready").value = c.ready_timeout_sec || 300; byId("ed-dwait").value = c.drive_auth_wait_sec !== undefined ? c.drive_auth_wait_sec : (prov === "kaggle" ? 0 : 180); byId("ed-drive").checked = prov === "kaggle" ? Boolean(c.mount_drive) : (c.mount_drive !== false); byId("ed-mcache").checked = prov === "kaggle" ? Boolean(c.cache_models_to_drive) : (c.cache_models_to_drive !== false);
+  byId("ed-note").value = c.note || ""; byId("ed-kdatasets").value = (c.kaggle_datasets || []).join("\n"); byId("ed-cpaths").value = (c.cache_paths || []).join("\n"); byId("ed-models").value = (c.aria2_models || []).join("\n");
   byId("ed-always").value = c.always_cmd || "true"; byId("ed-build").value = c.init_build_cmd || ""; byId("ed-start").value = c.start_cmd || "";
 }
 function collectEditForm() {
-  const rp = Number(byId("ed-rport").value || 7860), dw = byId("ed-dwait").value;
-  return {gpu: byId("ed-gpu").value, expose_mode: "vps", public_base_url: byId("ed-pub-url").value.trim(), work_dir: byId("ed-work").value.trim(), remote_port: rp, local_port: Number(byId("ed-lport").value || rp), max_cu_cap: Number(byId("ed-cap").value), idle_auto_stop: byId("ed-idle-auto").checked, idle_timeout_min: Number(byId("ed-idle").value), ready_timeout_sec: Number(byId("ed-ready").value), drive_auth_wait_sec: dw === "" ? 180 : Number(dw), mount_drive: byId("ed-drive").checked, cache_models_to_drive: byId("ed-mcache").checked, note: byId("ed-note").value.trim(), cache_paths: splitLines(byId("ed-cpaths").value), aria2_models: splitLines(byId("ed-models").value), always_cmd: byId("ed-always").value.trim() || "true", init_build_cmd: byId("ed-build").value.trim(), start_cmd: byId("ed-start").value.trim()};
+  const rp = Number(byId("ed-rport").value || 7860), dw = byId("ed-dwait").value, prov = byId("ed-provider").value === "kaggle" ? "kaggle" : "colab";
+  return {provider: prov, gpu: byId("ed-gpu").value, expose_mode: "vps", public_base_url: byId("ed-pub-url").value.trim(), work_dir: byId("ed-work").value.trim(), remote_port: rp, local_port: Number(byId("ed-lport").value || rp), max_cu_cap: prov === "kaggle" ? 0 : Number(byId("ed-cap").value), max_run_hours: Number(byId("ed-run-hours").value || (prov === "kaggle" ? 4 : 0)), idle_auto_stop: byId("ed-idle-auto").checked, idle_timeout_min: Number(byId("ed-idle").value), ready_timeout_sec: Number(byId("ed-ready").value), drive_auth_wait_sec: dw === "" ? (prov === "kaggle" ? 0 : 180) : Number(dw), mount_drive: byId("ed-drive").checked, cache_models_to_drive: byId("ed-mcache").checked, note: byId("ed-note").value.trim(), kaggle_datasets: splitLines(byId("ed-kdatasets").value), cache_paths: splitLines(byId("ed-cpaths").value), aria2_models: splitLines(byId("ed-models").value), always_cmd: byId("ed-always").value.trim() || "true", init_build_cmd: byId("ed-build").value.trim(), start_cmd: byId("ed-start").value.trim()};
 }
 function setEditMode(jsonMode) {
   if (jsonMode && !editJsonMode) byId("ed-json").value = JSON.stringify(collectEditForm(), null, 2);
@@ -336,12 +316,16 @@ byId("g-cu").onclick = byId("toggle-raw").onclick = byId("close-raw").onclick = 
 byId("seg-tabs").addEventListener("click", function (ev) { const b = ev.target && ev.target.closest ? ev.target.closest(".seg-tab") : null; if (b && b.dataset.filter) { filterMode = b.dataset.filter; if (lastStatusRes) renderList(lastStatusRes); } });
 byId("app-search").addEventListener("input", function (ev) { searchQuery = ev.target.value || ""; if (lastStatusRes) renderList(lastStatusRes); });
 byId("toggle-summon").onclick = openSummonModal;
+byId("provider").onchange = function () { syncGpuSelect(byId("gpu"), byId("provider").value, "", true); };
+byId("ed-provider").onchange = function () { const p = byId("ed-provider").value; syncGpuSelect(byId("ed-gpu"), p, "", false); if (p === "kaggle") { byId("ed-cap").value = 0; if (!Number(byId("ed-run-hours").value)) byId("ed-run-hours").value = 4; } };
+byId("deck-switch").onclick = function (ev) { applyDeck(activeDeck === "colab" ? "kaggle" : "colab", true, ev); if (lastStatusRes) { syncRawSnapshot(lastStatusRes); renderSummary(lastStatusRes); renderList(lastStatusRes); } };
 byId("refresh").onclick = function (ev) { triggerCutIn("RECON SCAN !!", "SYNC STATUS", "summon", ev); refresh().catch(console.error); };
 byId("imp").onclick = async function (ev) {
-  const nameInput = byId("name"), srcInput = byId("src"), payload = {app_name: nameInput.value.trim(), source: srcInput.value.trim(), gpu: byId("gpu").value, use_ai: byId("ai").checked, expose_mode: byId("expose").value, public_base_url: byId("pub-url").value.trim(), note: byId("note").value.trim()};
+  const nameInput = byId("name"), srcInput = byId("src"), payload = {app_name: nameInput.value.trim(), source: srcInput.value.trim(), provider: byId("provider").value, gpu: byId("gpu").value, use_ai: byId("ai").checked, expose_mode: byId("expose").value, public_base_url: byId("pub-url").value.trim(), note: byId("note").value.trim()};
   if (!payload.app_name || !payload.source) { showFeedback("请先填写「项目代号」与「来源卷轴」内容！", "error"); (!payload.app_name ? nameInput : srcInput).focus(); return; }
-  try { const res = await api("api/import", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)}); nameInput.value = ""; srcInput.value = ""; byId("pub-url").value = ""; byId("note").value = ""; closeSummonModal(); triggerCutIn("NEW CONTRACT !!", payload.app_name, "summon", ev); showFeedback("契约缔结成功: [" + payload.app_name + "] 已加入编队！", "ok"); showPreview("新缔结契约配置 · " + payload.app_name, res.config); await refresh(); } catch (err) { showFeedback("召唤失败: " + String(err.message || err), "error"); }
+  try { const res = await api("api/import", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)}); nameInput.value = ""; srcInput.value = ""; byId("pub-url").value = ""; byId("note").value = ""; closeSummonModal(); if (res.config && res.config.provider && res.config.provider !== activeDeck) applyDeck(res.config.provider, true, ev); triggerCutIn("NEW CONTRACT !!", payload.app_name, "summon", ev); showFeedback("契约缔结成功: [" + payload.app_name + "] 已加入编队！", "ok"); showPreview("新缔结契约配置 · " + payload.app_name, res.config); await refresh(); } catch (err) { showFeedback("召唤失败: " + String(err.message || err), "error"); }
 };
+try { const savedDeck = window.localStorage && window.localStorage.getItem("cryo_deck"); if (savedDeck === "kaggle" || savedDeck === "colab") applyDeck(savedDeck, false); } catch (_) {}
 refresh().catch(console.error);
 """
 

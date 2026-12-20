@@ -21,7 +21,8 @@ CryoColab 是基于 `google-colab-cli 0.7.5` 的模块化 Colab 算力与应用�
 ## Operating Context
 
 - 运行在本地终端或远端 VPS（默认监听 `0.0.0.0:9000`），通过 `X-Cryo-Token` 与 Host/Origin 守卫保护 API。
-- 管理多个 GPU 规格（T4 / L4 / G4 / A100 / H100）的云端项目，涵盖 OpenAI 兼容 API（`local` SSH 端口映射）与交互式 WebUI（`trycloudflare` 临时公网隧道）。
+- 管理 Google Colab 付费 GPU 规格（T4 / L4 / G4 / A100 / H100）与 Kaggle 免费层双卡规格（`T4x2` 2×16GB 显存，每周约 30h 免费额度，不消耗 CU），统一经 VPS 本机回环 `127.0.0.1:<local_port>` 反向代理暴露。
+- 控制台标题区提供双卡叠放切换器，在 Colab 猩红主题与 Kaggle 钴蓝青色主题间切换并隔离展示对应平台的指标与项目编队。
 - 依赖 `colab usage` 与 `colab sessions` 采样 CU 余额、每小时消耗速率与活跃会话；支持在无头环境下通过控制台完成 Google Drive 两阶段 OAuth 授权。
 
 ## Capabilities and Constraints

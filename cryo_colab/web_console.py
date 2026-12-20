@@ -6,7 +6,7 @@ import hmac, json, os, secrets, threading
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from . import auth_page, auth_web, colab_cli, config, drive_mount, notebook_parser, session_manager, user_store
+from . import auth_page, auth_web, colab_cli, config, drive_mount, kaggle_bridge, kaggle_cli, notebook_parser, session_manager, user_store
 from .web_page import PAGE
 
 try:  # pragma: no cover - 取决于运行环境是否安装 Web 依赖
@@ -33,6 +33,7 @@ except ImportError:  # pragma: no cover - 由测试环境覆盖
         def __init__(self, *args, **kwargs): self.lifespan = kwargs.get("lifespan")
         def get(self, *args, **kwargs): return lambda func: func
         def post(self, *args, **kwargs): return lambda func: func
+        def websocket(self, *args, **kwargs): return lambda func: func
 
     class BaseModel:
         def __init__(self, **data):
@@ -52,18 +53,16 @@ SNAPSHOT_TTL = 30.0
 def _env_set(name: str) -> set:
     return {item.strip().lower().rstrip("/") for item in os.environ.get(name, "").split(",") if item.strip()}
 
-
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     try: yield
     finally: session_manager.stop_everything()
 
-
 app = FastAPI(lifespan=_lifespan)
 
 
 class ImportReq(BaseModel):
-    app_name: str = Field(..., min_length=1, max_length=64); source: str = Field(..., min_length=1); gpu: str = ""
+    app_name: str = Field(..., min_length=1, max_length=64); source: str = Field(..., min_length=1); provider: str = Field(default="", max_length=16); gpu: str = ""
     use_ai: bool = False; expose_mode: str = Field(default="", max_length=32); public_base_url: str = Field(default="", max_length=240); note: str = Field(default="", max_length=240)
 class NoteReq(BaseModel): note: str = Field(default="", max_length=240)
 class ConfigReq(BaseModel): config: dict = Field(default_factory=dict); new_name: str = Field(default="", max_length=64)
@@ -172,19 +171,18 @@ def api_status(request: Request):
     summary = {"overall_status": overall, "starting_count": starting_count, "running_count": running_count,
                "active_count": len(active), "remaining_cu": parsed_usage["balance"], "hourly_cu": parsed_usage["rate"]}
     user_view = {k: user[k] for k in ("username", "role", "cu_used", "cu_limit")}
-    return {"usage": usage_raw, "sessions": sessions, "active_sessions": active,
-            "apps": apps, "endpoints": endpoints, "summary": summary, "user": user_view, "starters": starters}
+    k_sum = kaggle_cli.status_summary(apps, session_manager.SESSION_REGISTRY)
+    return {"usage": usage_raw, "sessions": sessions, "active_sessions": active, "apps": apps,
+            "endpoints": endpoints, "summary": summary, "user": user_view, "starters": starters, "kaggle": k_sum}
 
 
 def _valid_name_or_400(app_name: str) -> str:
     try: return config.validate_app_name(app_name)
     except ValueError as exc: raise HTTPException(status_code=400, detail=str(exc))
 
-
 @app.get("/api/status/{app_name}")
 def api_app_status(app_name: str, request: Request):
-    _user(request, need_csrf=False)
-    app_name, apps = _valid_name_or_400(app_name), config.load_apps()
+    _user(request, need_csrf=False); app_name, apps = _valid_name_or_400(app_name), config.load_apps()
     if app_name not in apps: raise HTTPException(status_code=404, detail="应用不存在")
     ctx = session_manager.SESSION_REGISTRY.get(app_name)
     endpoint = _endpoint_payload(apps[app_name], ctx)
@@ -196,26 +194,20 @@ def api_app_status(app_name: str, request: Request):
     return {"app_name": app_name, "session_alive": app_name in active,
             "usage": colab_cli.cached_capture(["usage"], ttl=SNAPSHOT_TTL)[1], "endpoint": endpoint, "config": apps[app_name]}
 
-
 @app.get("/api/logs/{app_name}")
 def api_app_logs(app_name: str, request: Request):
     """返回该实例本次启动至今的本地日志缓冲（有界 400 行），供前端日志弹窗轮询。"""
-    _user(request, need_csrf=False)
-    app_name, apps = _valid_name_or_400(app_name), config.load_apps()
+    _user(request, need_csrf=False); app_name, apps = _valid_name_or_400(app_name), config.load_apps()
     if app_name not in apps: raise HTTPException(status_code=404, detail="应用不存在")
     ctx = session_manager.SESSION_REGISTRY.get(app_name)
-    return {"app_name": app_name, "status": (ctx.status if ctx else "idle"),
-            "logs": ("\n".join(ctx.logs) if ctx else "")}
-
+    return {"app_name": app_name, "status": (ctx.status if ctx else "idle"), "logs": ("\n".join(ctx.logs) if ctx else "")}
 
 @app.post("/api/drive/{app_name}")
 def api_drive_continue(app_name: str, request: Request):
-    _guard(request, True)
-    app_name = _valid_name_or_400(app_name)
+    _guard(request, True); app_name = _valid_name_or_400(app_name)
     ctx = session_manager.SESSION_REGISTRY.get(app_name)
     if drive_mount.get(app_name) is not None:
-        session_manager.get_or_create_context(app_name).drive_go.set()
-        return {"status": "continue"}
+        session_manager.get_or_create_context(app_name).drive_go.set(); return {"status": "continue"}
     if ctx is not None and ctx.status in {"starting", "running"}: return {"status": "already_mounted"}
     raise HTTPException(status_code=409, detail="当前没有等待中的 Google Drive 授权")
 
@@ -226,8 +218,14 @@ def api_import(req: ImportReq, request: Request):
     try:
         name = config.validate_app_name(req.app_name)
         notebook = notebook_parser.fetch_notebook(req.source, name)
-        gpu = config.normalize_gpu(req.gpu or (str(notebook.get("gpu") or "L4") if "cells" not in notebook else "L4"))
-        cfg = dict(notebook_parser.parse_ipynb_llm(notebook, gpu) if req.use_ai else notebook_parser.parse_ipynb_static(notebook, gpu))
+        prov = config.normalize_provider(getattr(req, "provider", "") or (str(notebook.get("provider") or "colab") if "cells" not in notebook else "colab"))
+        default_gpu = "T4x2" if prov == "kaggle" else "L4"
+        gpu = config.normalize_gpu(req.gpu or (str(notebook.get("gpu") or default_gpu) if "cells" not in notebook else default_gpu), provider=prov)
+        if "cells" not in notebook:
+            cfg = dict(config.normalize_cfg(dict(notebook, provider=prov), gpu))
+        else:
+            parsed = dict(notebook_parser.parse_ipynb_llm(notebook, "T4" if prov == "kaggle" else gpu) if req.use_ai else notebook_parser.parse_ipynb_static(notebook, "T4" if prov == "kaggle" else gpu))
+            cfg = dict(config.normalize_cfg(dict(parsed, provider=prov, gpu=gpu, max_cu_cap=(0.0 if prov == "kaggle" else parsed.get("max_cu_cap", 5.0))), gpu))
         if req.expose_mode: cfg["expose_mode"] = config.normalize_expose_mode(req.expose_mode)
         if getattr(req, "public_base_url", ""): cfg["public_base_url"] = config.normalize_public_base_url(req.public_base_url)
         note_text = str(getattr(req, "note", "") or "").strip()[:240]
@@ -303,8 +301,9 @@ def api_start(app_name: str, request: Request):
     with session_manager.SESSION_LOCK:
         ctx = session_manager.get_or_create_context(app_name)
         if ctx.thread is not None and ctx.thread.is_alive(): raise HTTPException(status_code=409, detail="该应用已在运行/启动中")
+        prov = (apps[app_name].get("provider") or "colab")
         ctx.started_by, ctx.idle_auto_stop, ctx.idle_timeout_min = starter, False, int(apps[app_name].get("idle_timeout_min") or 20)
-        ctx.cu_session_id = user_store.begin_cu_session(app_name, starter, str(apps[app_name].get("gpu") or "L4")) if starter else 0
+        ctx.cu_session_id = user_store.begin_cu_session(app_name, starter, str(apps[app_name].get("gpu") or "L4")) if (starter and prov == "colab") else 0
         ctx.stop_event.clear()
         ctx.thread = threading.Thread(target=_thread_launch, args=(app_name,), name="cryo-" + app_name, daemon=False)
         ctx.thread.start()
@@ -336,11 +335,11 @@ def api_delete(app_name: str, request: Request):
     with session_manager.SESSION_LOCK: session_manager.SESSION_REGISTRY.pop(app_name, None)
     return {"status": "deleted"}
 
-auth_web.register_routes(app)
+auth_web.register_routes(app); kaggle_bridge.register_routes(app)
 
 def serve(port: int = 0) -> None:
     global WEB_PORT
-    if not HAVE_WEB_DEPS: config._die("缺少 Web 依赖：请先 python3 -m pip install fastapi uvicorn pydantic", 2)
+    if not HAVE_WEB_DEPS: config._die("缺少 Web 依赖：请先 python3 -m pip install fastapi uvicorn pydantic websockets", 2)
     WEB_PORT = int(port or WEB_PORT)
     bind_host = (os.environ.get("CRYO_BIND_HOST") or "0.0.0.0").strip() or "0.0.0.0"
     config.load_apps(); ready = user_store.ensure_initialized()

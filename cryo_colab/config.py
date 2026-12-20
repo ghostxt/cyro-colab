@@ -20,11 +20,17 @@ import urllib.request
 from pathlib import Path
 from typing import Optional
 
+from .config_migrations import LEGACY_EXPOSE_MODES, _h3_canonical_start_cmd, _migrate_app, _num, migrate_apps
+
 VALID_APP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+VALID_PROVIDERS = {"colab", "kaggle"}
 VALID_GPUS = {"T4", "L4", "G4", "A100", "H100"}
+VALID_KAGGLE_GPUS = {"T4x2", "CPU"}
+KAGGLE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,48}[a-z0-9]$")
+KAGGLE_DATASET_RE = re.compile(r"^[A-Za-z0-9_-]+/[A-Za-z0-9._-]+$")
+KAGGLE_MODEL_RE = re.compile(r"^[A-Za-z0-9_-]+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 # 仅保留单一 vps 暴露方式（127.0.0.1 SSH 转发 + VPS 反代）；历史 local/trycloudflare 自动迁移为 vps。
 VALID_EXPOSE_MODES = {"vps"}
-LEGACY_EXPOSE_MODES = {"local", "trycloudflare"}
 MODEL_EXTS = (".safetensors", ".gguf", ".pth", ".ckpt", ".pt", ".bin", ".onnx")
 NB_MAX_BYTES = 20 * 1024 * 1024
 # Colab VM 内 8080 被内部代理占用，应用端口必须避开。
@@ -125,73 +131,6 @@ def _atomic_write_json(path: Path, data: dict) -> None:
         if os.path.exists(tmp_path): os.unlink(tmp_path)
         raise
 
-def _num(value, default: float) -> float:
-    """宽松数值化：迁移代码要能处理字符串、布尔与缺失值，不因类型脏数据抛异常。"""
-    if isinstance(value, bool): return default
-    try: return float(value)
-    except (TypeError, ValueError): return default
-
-def _h3_canonical_start_cmd() -> str:
-    asset = Path(__file__).resolve().parent.parent / "assets" / "minimax-h3.json"
-    if not asset.is_file(): return ""
-    try: return str(json.loads(asset.read_text(encoding="utf-8")).get("start_cmd") or "")
-    except Exception: return ""
-
-
-def _migrate_app(cfg: dict) -> tuple:
-    """把历史版本写过已知坏字段的配置就地升级，返回 (新配置, 迁移说明列表)。"""
-    notes = []
-    always = str(cfg.get("always_cmd") or "")
-    init = str(cfg.get("init_build_cmd") or "")
-    start = str(cfg.get("start_cmd") or "")
-    if "vm/boot.sh" in start and "/content/vm" in always and "libpin.so" not in always:
-        pin_cmd = ("(command -v gcc >/dev/null || apt-get install -y -qq gcc libc6-dev >/dev/null) && "
-                   "gcc -shared -fPIC -O2 -o /content/vm/libpin.so /content/vm/pin.c -ldl -lpthread")
-        needle = "cp -r /content/deepseek-colab/vm /content/vm"
-        new_always = always.replace(needle, needle + " && " + pin_cmd, 1) if needle in always else (always + "\n" + pin_cmd)
-        cfg = dict(cfg, always_cmd=new_always)
-        notes.append("always_cmd: 补齐 gcc 编译 /content/vm/libpin.so（避免 boot.sh 等待 pin_result 卡死 600s）")
-    if "vm/build.sh" in init and "vm/boot.sh" in start:
-        # boot.sh 自己会编译 llama.cpp；预跑 build.sh 时 /content/res 还不存在，必然失败。
-        cfg = dict(cfg, init_build_cmd="mkdir -p /content/res /mnt/ram")
-        notes.append("init_build_cmd: vm/build.sh -> mkdir -p /content/res /mnt/ram（boot.sh 自行编译）")
-    if "CTX=262144" in start:
-        # 上游 serve.sh 用 -np 2 双槽，CTX 必须是单槽上下文的两倍。
-        cfg = dict(cfg, start_cmd=start.replace("CTX=262144", "CTX=524288"))
-        notes.append("start_cmd: CTX=262144 -> CTX=524288（serve.sh -np 2 双槽契约）")
-    if "vm/boot.sh" in start and _num(cfg.get("ready_timeout_sec"), 0) < 600:
-        # 这类应用要先把 250GB 权重流进 tmpfs 再 punch/pin/engram，实测 780s，300s 默认值必然误判。
-        old = cfg.get("ready_timeout_sec", 300)
-        cfg = dict(cfg, ready_timeout_sec=1200)
-        notes.append("ready_timeout_sec: " + str(old) + " -> 1200（vm/boot.sh 冷启动实测约 780s）")
-    if "CRYO_H3_SYNC" in start and "CRYO_H3_REBIND_V4" not in start:
-        h3_start = _h3_canonical_start_cmd()
-        if h3_start:
-            cfg = dict(cfg, start_cmd=h3_start)
-            notes.append("start_cmd: 升级 MiniMax-H3 云盘同步 v4（异步并发媒体恢复 + 进度日志 + 防误覆盖索引）")
-    raw_mode = str(cfg.get("expose_mode") or "").strip().lower()
-    if raw_mode in LEGACY_EXPOSE_MODES:
-        cfg = dict(cfg, expose_mode="vps")
-        notes.append("expose_mode: " + raw_mode + " -> vps")
-    if (cfg.get("mount_drive") is True and cfg.get("cache_models_to_drive") is False
-            and not cfg.get("cache_paths")):
-        # 两层缓存全关时挂 Drive 只剩开销：先花一轮内核冷启动才拿到授权链接，命中率为零。
-        cfg = dict(cfg, mount_drive=False)
-        notes.append("mount_drive: True -> False（模型缓存与 cache_paths 均未开启，挂载零收益）")
-    return cfg, notes
-
-
-def migrate_apps(apps: dict) -> tuple:
-    """批量迁移；返回 (迁移后应用表, 说明列表)。非对象条目原样保留。"""
-    result, changed = {}, []
-    for name, cfg in apps.items():
-        if isinstance(cfg, dict):
-            cfg, notes = _migrate_app(cfg)
-            changed.extend("[" + str(name) + "] " + note for note in notes)
-        result[name] = cfg
-    return result, changed
-
-
 def load_apps() -> dict:
     """读取 apps.json；缺失时写入默认应用，并把旧版坏字段迁移结果立刻落盘。"""
     with CONFIG_LOCK:
@@ -220,7 +159,22 @@ def validate_app_name(name: str) -> str:
     return name
 
 
-def normalize_gpu(gpu: str) -> str:
+def normalize_provider(provider: str) -> str:
+    value = str(provider or "colab").strip().lower()
+    if value not in VALID_PROVIDERS:
+        raise ValueError("不支持的算力平台 " + repr(provider) + "，可选: " + str(sorted(VALID_PROVIDERS)))
+    return value
+
+
+def normalize_gpu(gpu: str, provider: str = "colab") -> str:
+    prov = normalize_provider(provider)
+    if prov == "kaggle":
+        raw = str(gpu or "T4x2").strip().upper().replace(" ", "").replace("*", "X").replace("×", "X")
+        if raw in {"T4X2", "2XT4"}:
+            return "T4x2"
+        if raw == "CPU":
+            return "CPU"
+        raise ValueError("不支持的 Kaggle 硬件规格 " + repr(gpu) + "，免费层可选: " + str(sorted(VALID_KAGGLE_GPUS)))
     value = (gpu or "L4").strip().upper()
     if value not in VALID_GPUS:
         raise ValueError("不支持的 GPU " + repr(gpu) + "，可选: " + str(sorted(VALID_GPUS)) + "（CLI 对未知值会静默当成 A100）")
@@ -309,28 +263,56 @@ def normalize_cfg(cfg: dict, gpu: Optional[str] = None) -> dict:
         if not out or out in {".", ".."}:
             raise ValueError("非法模型目标: " + str(item)[:120])
         models.append("%s|%s|%s" % (url, dest, out))
+    prov = normalize_provider(str(cfg.get("provider") or "colab"))
     remote = _port(cfg.get("remote_port"), 7860)
     start = str(cfg.get("start_cmd") or "").strip()
     if not start:
         raise ValueError("缺少 start_cmd")
-    cap = float(5.0 if cfg.get("max_cu_cap") is None else cfg.get("max_cu_cap"))
-    if cap <= 0:
-        raise ValueError("max_cu_cap 必须大于 0")
+    if prov == "kaggle":
+        raw_cap = float(0.0 if cfg.get("max_cu_cap") is None else cfg.get("max_cu_cap"))
+        if raw_cap < 0:
+            raise ValueError("max_cu_cap 不能为负")
+        cap = 0.0
+        run_hours = float(4.0 if cfg.get("max_run_hours") is None else cfg.get("max_run_hours"))
+        if not (0.25 <= run_hours <= 11.5):
+            raise ValueError("Kaggle 单次运行上限 max_run_hours 必须在 0.25 到 11.5 小时之间")
+    else:
+        cap = float(5.0 if cfg.get("max_cu_cap") is None else cfg.get("max_cu_cap"))
+        if cap <= 0:
+            raise ValueError("max_cu_cap 必须大于 0")
+        run_hours = float(0.0 if cfg.get("max_run_hours") is None else cfg.get("max_run_hours"))
+    k_slug = str(cfg.get("kaggle_kernel_slug") or "").strip()
+    if k_slug and not KAGGLE_SLUG_RE.fullmatch(k_slug):
+        raise ValueError("非法 kaggle_kernel_slug（仅允许小写字母/数字/连字符，2-50 位）: " + repr(k_slug))
+    k_datasets = [str(x).strip() for x in (cfg.get("kaggle_datasets") or []) if str(x).strip()]
+    for ds in k_datasets:
+        if not KAGGLE_DATASET_RE.fullmatch(ds):
+            raise ValueError("非法 kaggle_datasets 条目（须为 owner/dataset-slug）: " + repr(ds))
+    k_models = [str(x).strip() for x in (cfg.get("kaggle_models") or []) if str(x).strip()]
+    for md in k_models:
+        if not KAGGLE_MODEL_RE.fullmatch(md):
+            raise ValueError("非法 kaggle_models 条目（须为 owner/model/framework/variation）: " + repr(md))
     expose_mode = normalize_expose_mode(cfg.get("expose_mode") or "vps")
     public_base_url = normalize_public_base_url(cfg.get("public_base_url") or "")
-    auto_mount = "/content/vm/boot.sh" not in start and "deepseek-colab" not in work
+    auto_mount = False if prov == "kaggle" else ("/content/vm/boot.sh" not in start and "deepseek-colab" not in work)
     raw_mount = cfg.get("mount_drive")
+    default_mcache = False if prov == "kaggle" else True
     return {
-        "gpu": normalize_gpu(str(gpu or cfg.get("gpu") or "L4")),
+        "provider": prov,
+        "gpu": normalize_gpu(str(gpu or cfg.get("gpu") or ("T4x2" if prov == "kaggle" else "L4")), provider=prov),
         "remote_port": remote,
         "local_port": _port(cfg.get("local_port"), remote),
         "idle_auto_stop": bool(False if cfg.get("idle_auto_stop") is None else cfg.get("idle_auto_stop")),
         "idle_timeout_min": max(1, int(20 if cfg.get("idle_timeout_min") is None else cfg.get("idle_timeout_min"))),
         "max_cu_cap": cap,
+        "max_run_hours": round(run_hours, 2),
         "mount_drive": bool(auto_mount if raw_mount is None else raw_mount),
-        "drive_auth_wait_sec": _bounded_int(cfg.get("drive_auth_wait_sec"), 180, 0, 1800),
-        "cache_models_to_drive": bool(True if cfg.get("cache_models_to_drive") is None else cfg.get("cache_models_to_drive")),
+        "drive_auth_wait_sec": _bounded_int(cfg.get("drive_auth_wait_sec"), 0 if prov == "kaggle" else 180, 0, 1800),
+        "cache_models_to_drive": bool(default_mcache if cfg.get("cache_models_to_drive") is None else cfg.get("cache_models_to_drive")),
         "cache_paths": cache_paths,
+        "kaggle_kernel_slug": k_slug,
+        "kaggle_datasets": k_datasets,
+        "kaggle_models": k_models,
         "ready_timeout_sec": _bounded_int(cfg.get("ready_timeout_sec"), 300, 30, 3600),
         "work_dir": work,
         "always_cmd": str(cfg.get("always_cmd") or "true").strip() or "true",

@@ -1,0 +1,28 @@
+{
+  "provider": "kaggle",
+  "gpu": "T4x2",
+  "remote_port": 18082,
+  "local_port": 18082,
+  "idle_auto_stop": false,
+  "idle_timeout_min": 20,
+  "max_cu_cap": 0.0,
+  "max_run_hours": 4.0,
+  "mount_drive": false,
+  "drive_auth_wait_sec": 0,
+  "cache_models_to_drive": false,
+  "cache_paths": [],
+  "kaggle_kernel_slug": "",
+  "kaggle_datasets": [],
+  "kaggle_models": [],
+  "ready_timeout_sec": 600,
+  "work_dir": "/content/llm",
+  "always_cmd": "true",
+  "init_build_cmd": "__LLAMACPP_SETUP__",
+  "aria2_models": [
+    "https://huggingface.co/bartowski/Qwen2.5-32B-Instruct-GGUF/resolve/main/Qwen2.5-32B-Instruct-Q4_K_M.gguf|/content/llm|model.gguf"
+  ],
+  "start_cmd": "source /content/llm/env.sh && exec \"$LLAMA_BIN\" -m /content/llm/model.gguf -ngl 99 --split-mode layer --tensor-split 1,1 -fa on -ctk q8_0 -ctv q8_0 -c 32768 --host 127.0.0.1 --port 18082",
+  "expose_mode": "vps",
+  "public_base_url": "",
+  "note": "Kaggle 免费 T4x2 32GB 双卡层切分 · Qwen2.5-32B-Instruct Q4_K_M · 32K 量化 KV · 0 CU"
+}

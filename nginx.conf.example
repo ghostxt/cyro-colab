@@ -34,6 +34,22 @@ location = /cryo/api/auth/login {
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 }
 
+# Kaggle 容器反向租约校验与 WebSocket 桥接（后端自带一次性 Bearer 令牌常量时间鉴权）
+location /cryo/api/kaggle/ {
+    # auth_request off;  # 若外层 server 或 / 启用了统一 SSO auth_request，需放行容器回调
+    proxy_pass http://127.0.0.1:9000/api/kaggle/;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+
 location /cryo/ {
     proxy_pass http://127.0.0.1:9000/;
     proxy_http_version 1.1;
@@ -75,6 +91,21 @@ location /cryo/ {
 #         proxy_set_header X-Real-IP $remote_addr;
 #         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 #         proxy_set_header X-Forwarded-Proto $scheme;
+#     }
+#
+#     location /api/kaggle/ {
+#         # auth_request off;  # 若外层启用了统一 SSO auth_request，需放行容器 Bearer 回调
+#         proxy_pass http://127.0.0.1:9000;
+#         proxy_http_version 1.1;
+#         proxy_set_header Upgrade $http_upgrade;
+#         proxy_set_header Connection "upgrade";
+#         proxy_set_header Host $http_host;
+#         proxy_set_header X-Real-IP $remote_addr;
+#         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#         proxy_set_header X-Forwarded-Proto $scheme;
+#         proxy_buffering off;
+#         proxy_read_timeout 3600s;
+#         proxy_send_timeout 3600s;
 #     }
 #
 #     location / {

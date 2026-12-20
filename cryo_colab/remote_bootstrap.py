@@ -52,8 +52,9 @@ def boot_probe_code(wait_sec: int = 40) -> str:
 BOOT_PROBE = boot_probe_code()
 
 
-def resolve_llamacpp_urls() -> tuple:
-    """本地预解析 b* 预发布资产对（优先 CUDA 12.8），失败回退固定构建。"""
+def resolve_llamacpp_urls(prefer_cuda: str = "") -> tuple:
+    """本地预解析 b* 预发布资产对（优先指定 CUDA 或 12.8），失败回退固定构建。"""
+    target_cuda = prefer_cuda or config.LLAMA_PINNED_CUDA
 
     def build(tag: str, cuda: str) -> tuple:
         base = "https://github.com/ggml-org/llama.cpp/releases/download/" + tag + "/"
@@ -78,16 +79,16 @@ def resolve_llamacpp_urls() -> tuple:
                 if cudart in names and cuda not in candidates:
                     candidates[cuda] = tag
         if candidates:
-            cuda = config.LLAMA_PINNED_CUDA if config.LLAMA_PINNED_CUDA in candidates else sorted(candidates)[0]
+            cuda = target_cuda if target_cuda in candidates else sorted(candidates)[0]
             return build(candidates[cuda], cuda)
     except Exception as exc:
         print("⚠️ 解析 llama.cpp release 失败，回退 " + config.LLAMA_PINNED_TAG + ": " + str(exc))
     return build(config.LLAMA_PINNED_TAG, config.LLAMA_PINNED_CUDA)
 
 
-def _llama_setup_lines() -> List[str]:
+def _llama_setup_lines(prefer_cuda: str = "") -> List[str]:
     """下载 bin/cudart 成对资产，动态发现解压后的版本化目录并导出 env.sh。"""
-    bin_url, cudart_url = resolve_llamacpp_urls()
+    bin_url, cudart_url = resolve_llamacpp_urls(prefer_cuda) if prefer_cuda else resolve_llamacpp_urls()
     return [
         "mkdir -p /content/llm",
         "curl -fsSL --retry 3 -o /tmp/llama-bin.tar.gz " + shlex.quote(bin_url),
@@ -197,10 +198,14 @@ def generate_remote_bootstrap(app_name: str, cfg: dict) -> str:
     work_dir = cfg["work_dir"]
     init_cmd = cfg["init_build_cmd"]
     if "__LLAMACPP_SETUP__" in init_cmd:
-        init_cmd = init_cmd.replace("__LLAMACPP_SETUP__", "\n".join(_llama_setup_lines()))
-    intent = "|".join([work_dir, init_cmd, "\n".join(cfg["aria2_models"]),
-                       "\n".join(cfg["cache_paths"]), str(cfg["cache_models_to_drive"])])
-    stamp = hashlib.sha256(intent.encode("utf-8")).hexdigest()[:16]
+        prefer = "12.4" if cfg.get("provider") == "kaggle" else ""
+        setup = _llama_setup_lines(prefer) if prefer else _llama_setup_lines()
+        init_cmd = init_cmd.replace("__LLAMACPP_SETUP__", "\n".join(setup))
+    parts = [work_dir, init_cmd, "\n".join(cfg["aria2_models"]),
+             "\n".join(cfg["cache_paths"]), str(cfg["cache_models_to_drive"])]
+    if cfg.get("provider", "colab") != "colab":
+        parts.extend([cfg["provider"], cfg["gpu"]])
+    stamp = hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
     port = int(cfg["remote_port"])
     lines: List[str] = []
     add = lines.append

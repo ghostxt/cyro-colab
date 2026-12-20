@@ -5,7 +5,7 @@ from __future__ import annotations
 import atexit, collections, re, shlex, subprocess, sys, threading, time, traceback
 from typing import Dict, Optional
 
-from . import bootstrap_runner, colab_cli, config, drive_mount, remote_bootstrap, user_store
+from . import bootstrap_runner, colab_cli, config, drive_mount, kaggle_bridge, remote_bootstrap, user_store
 from .ssh_tunnel import port_free, ssh_identity
 
 SESSION_LOCK = threading.RLock()
@@ -94,10 +94,12 @@ def spawn_ssh_tunnel(app_name: str, cfg: dict) -> subprocess.Popen:
 
 
 def safe_stop_session(session_name: str) -> None:
-    """停止本地隧道并调用 `colab stop`；最多复查 3 次，确认实例真正消失。"""
+    """停止本地隧道并销毁远端实例（Colab 走 colab stop，Kaggle 走租约撤销与自毁）。"""
     session_name = config.validate_app_name(session_name)
     with SESSION_LOCK:
         ctx = SESSION_REGISTRY.get(session_name)
+    if kaggle_bridge.has_lease(session_name) or (config.load_apps().get(session_name) or {}).get("provider") == "kaggle":
+        kaggle_bridge.stop_kaggle_session(session_name, ctx); return
     log = ctx.log if ctx is not None else print
     if ctx is not None:
         ctx.stop_event.set()
@@ -240,6 +242,15 @@ def launch_app(app_name: str, started_by: str = "") -> None:
     cfg = config.normalize_cfg(apps[app_name])
     ctx = get_or_create_context(app_name)
     if started_by: ctx.started_by = started_by
+    if cfg.get("provider") == "kaggle":
+        ctx.gpu, ctx.burned_cu, ctx.end_reason = cfg["gpu"], 0.0, ""
+        ctx.idle_auto_stop, ctx.idle_timeout_min = False, int(cfg["idle_timeout_min"])
+        ctx.stop_event.clear(); ctx.drive_go.clear()
+        ctx.status, ctx.last_message, ctx.public_url, ctx.access_url, ctx.cache_state = "starting", "正在推送 Kaggle 免费实例", "", "", ""
+        ctx.logs.clear()
+        ctx.log("==== 启动 [%s] PROVIDER=kaggle GPU=%s 操作人=%s ====" % (app_name, cfg["gpu"], ctx.started_by or "cli"))
+        kaggle_bridge.run_kaggle_lifecycle(ctx, app_name, cfg, _ensure_running, WATCHDOG_PROBE_PY)
+        return
     ctx.gpu, ctx.burned_cu, ctx.end_reason = cfg["gpu"], 0.0, ""
     ctx.idle_auto_stop, ctx.idle_timeout_min = False, int(cfg["idle_timeout_min"])
     if ctx.started_by and ctx.cu_session_id <= 0:
@@ -308,7 +319,7 @@ def launch_app(app_name: str, started_by: str = "") -> None:
 def flush_app_sync(app_name: str) -> None:
     """正常关闭或闲置/配额自动关机前，尽力触发远端 h3_drive_sync.py --once 刷盘（不阻塞强行销毁）。"""
     cfg = config.load_apps().get(app_name)
-    if not isinstance(cfg, dict) or "h3_drive_sync.py" not in str(cfg.get("start_cmd") or ""): return
+    if not isinstance(cfg, dict) or cfg.get("provider") == "kaggle" or "h3_drive_sync.py" not in str(cfg.get("start_cmd") or ""): return
     if not colab_cli.session_alive(app_name): return
     ctx = SESSION_REGISTRY.get(app_name)
     if ctx is not None: ctx.log("停机前同步应用产物至 Google Drive...")
