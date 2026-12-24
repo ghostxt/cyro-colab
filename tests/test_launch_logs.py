@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import threading
 import unittest
 from types import SimpleNamespace
@@ -90,6 +91,18 @@ class RunStreamRetryTests(unittest.TestCase):
                                      retries=3, backoff=(60, 60, 60), abort=abort)
         self.assertEqual(len(calls), 1)
 
+    def test_retries_http_503_and_merges_env(self):
+        procs = [FakeProc(["Error: HTTP 503 from upstream\n"], 1), FakeProc(["ok\n"], 0)]
+        patcher, bin_patcher, calls = _run_stream_patch(procs)
+        with patcher, bin_patcher, mock.patch.dict(os.environ, {"CRYO_EXISTING": "yes"}, clear=False), \
+                contextlib.redirect_stdout(io.StringIO()):
+            colab_cli.run_stream(["new"], timeout=30, retry_on=colab_cli.BACKEND_503_RE,
+                                 retries=1, backoff=(0,), env={"COLAB_CLI_ASSIGN_RETRIES": "1"})
+        self.assertEqual(len(calls), 2)
+        for _, kwargs in calls:
+            self.assertEqual(kwargs["env"]["COLAB_CLI_ASSIGN_RETRIES"], "1")
+            self.assertEqual(kwargs["env"]["CRYO_EXISTING"], "yes")
+
 
 class Backend503MatchTests(unittest.TestCase):
     PRODUCTION_TEXT = ("ColabRequestError: Failed to issue request POST "
@@ -99,14 +112,17 @@ class Backend503MatchTests(unittest.TestCase):
     def test_matches_literal_and_case(self):
         self.assertTrue(colab_cli.is_backend_unavailable("Error: 503 Service Unavailable"))
         self.assertTrue(colab_cli.is_backend_unavailable("rpc error: 503 service unavailable"))
+        self.assertTrue(colab_cli.is_backend_unavailable("Error: HTTP 503"))
+        self.assertTrue(colab_cli.is_backend_unavailable("upstream returned http  503 during assign"))
 
     def test_matches_production_reason_phrase_without_numeric_code(self):
         # 生产实据：colab-cli 的 ColabRequestError 只带 reason 短语，不含数字 503。
         self.assertTrue(colab_cli.is_backend_unavailable(self.PRODUCTION_TEXT))
 
     def test_rejects_unrelated_output(self):
-        for text in ("", "HTTP 404 Not Found", "Bad Gateway", "Internal Server Error", "all good"):
-            self.assertFalse(colab_cli.is_backend_unavailable(text))
+        for text in ("", "HTTP 404 Not Found", "HTTP 502", "HTTP 504", "HTTP 5030",
+                     "Bad Gateway", "Internal Server Error", "all good"):
+            self.assertFalse(colab_cli.is_backend_unavailable(text), text)
 
 
 class SessionContextLogTests(unittest.TestCase):
@@ -159,11 +175,11 @@ class LaunchNew503Tests(CryoTestCase):
             return 0, "BOOT_OK cache="
         return 0, ""
 
-    def _launch(self, run_stream):
+    def _launch(self, run_stream, cfg=None):
         proc = mock.Mock()
         proc.poll.return_value = None
         out = io.StringIO()
-        with mock.patch.object(session_manager.config, "load_apps", return_value={"demo": valid_cfg()}), \
+        with mock.patch.object(session_manager.config, "load_apps", return_value={"demo": cfg or valid_cfg()}), \
                 mock.patch.object(session_manager.colab_cli, "capture_colab", side_effect=self._capture), \
                 mock.patch.object(session_manager.colab_cli, "session_alive", side_effect=[False] + [True] * 20), \
                 mock.patch.object(session_manager.colab_cli, "run_stream", side_effect=run_stream) as rs, \
@@ -183,16 +199,28 @@ class LaunchNew503Tests(CryoTestCase):
             if args[0] == "new" and kwargs.get("on_output"):
                 kwargs["on_output"]("assigned T4...\n")
 
-        ctx, _, rs = self._launch(run_stream)
+        env_without_override = {k: v for k, v in os.environ.items() if k != "COLAB_CLI_ASSIGN_RETRIES"}
+        with mock.patch.dict(os.environ, env_without_override, clear=True):
+            ctx, _, rs = self._launch(run_stream)
         self.assertEqual(ctx.status, "running")
         new_call = next(call for call in rs.call_args_list if call[0][0][0] == "new")
         self.assertIs(new_call[1]["retry_on"], colab_cli.BACKEND_503_RE)
-        self.assertEqual(new_call[1]["retries"], 3)
+        self.assertEqual(new_call[1]["retries"], 2)
+        self.assertEqual(new_call[1]["retries"], session_manager.NEW_503_RETRIES)
         self.assertEqual(new_call[1]["backoff"], session_manager.NEW_503_BACKOFF_S)
+        self.assertEqual(new_call[1]["env"], {"COLAB_CLI_ASSIGN_RETRIES": "0"})
         self.assertIs(new_call[1]["abort"], ctx.stop_event)
         self.assertIn("assigned T4...", "\n".join(ctx.logs))
         for token in ("==== 启动 [demo]", "[1/4]", "[4/4]", "远端服务就绪"):
             self.assertIn(token, "\n".join(ctx.logs))
+
+    def test_new_uses_configured_503_retries_and_preserves_inner_env(self):
+        for configured, expected in ((0, 0), (4, 4), (9, 5)):
+            with mock.patch.dict(os.environ, {"COLAB_CLI_ASSIGN_RETRIES": "2"}, clear=False):
+                _, _, rs = self._launch(lambda args, **kwargs: None, cfg=valid_cfg(new_503_retries=configured))
+            new_call = next(call for call in rs.call_args_list if call[0][0][0] == "new")
+            self.assertEqual(new_call[1]["retries"], expected)
+            self.assertEqual(new_call[1]["env"], {"COLAB_CLI_ASSIGN_RETRIES": "2"})
 
     def test_503_failure_visible_in_status_and_logs(self):
         def run_stream(args, **kwargs):

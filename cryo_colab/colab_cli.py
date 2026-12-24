@@ -26,9 +26,12 @@ from .config import _die
 
 TIMEOUT_EXIT = 124
 OS_ERROR_EXIT = 127
-# colab-cli 的 ColabRequestError 只带 HTTP reason 短语（"Service Unavailable"，无数字 503），
-# 因此匹配 "503 Service Unavailable" 与裸 "Service Unavailable" 两种写法；不匹配 502/504 的 reason。
-BACKEND_503_RE = re.compile(r"\b(?:503\s+)?service\s+unavailable\b", re.IGNORECASE)
+# colab-cli 的 ColabRequestError 可能带 HTTP reason 短语（"Service Unavailable"，无数字 503）
+# 或直接报 "HTTP 503"，因此同时匹配两者；不匹配 502/504。
+BACKEND_503_RE = re.compile(
+    r"\b(?:(?:503\s+)?service\s+unavailable|http\s+503)\b",
+    re.IGNORECASE,
+)
 _COLAB_LOCK = threading.RLock()
 _SNAPSHOT_LOCK = threading.RLock()
 _SNAPSHOTS: Dict[Tuple[str, ...], Tuple[float, int, str]] = {}
@@ -52,14 +55,16 @@ def _print_cmd(cmd: List[str]) -> None:
     print("+", " ".join(shlex.quote(part) for part in cmd), flush=True)
 
 
-def _stream_once(args: List[str], timeout: float, on_output) -> None:
+def _stream_once(args: List[str], timeout: float, on_output,
+                 env: Optional[Dict[str, str]] = None) -> None:
     """单次执行并逐行 tee：实时透传终端 + 回调 + 保留尾部；超时杀进程，非零退出附尾部抛出。"""
     cmd = [colab_bin(), *args]
     _print_cmd(cmd)
+    proc_env = {**os.environ, **env} if env else None
     tail: List[str] = []
     with _COLAB_LOCK:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, errors="replace")
+                                text=True, errors="replace", env=proc_env)
         lines: "queue.Queue[Optional[str]]" = queue.Queue()
 
         def pump() -> None:
@@ -92,7 +97,8 @@ def _stream_once(args: List[str], timeout: float, on_output) -> None:
 
 
 def run_stream(args: List[str], timeout: float = 300.0, on_output=None,
-               retry_on=None, retries: int = 0, backoff: tuple = (15, 30, 45), abort=None) -> None:
+               retry_on=None, retries: int = 0, backoff: tuple = (15, 30, 45), abort=None,
+               env: Optional[Dict[str, str]] = None) -> None:
     """透传输出执行 colab 子命令；超时或非零退出统一转成 RuntimeError（附输出尾部）。
 
     retries > 0 时按 backoff 退避重试：retry_on（正则）命中错误信息才重试，
@@ -102,7 +108,7 @@ def run_stream(args: List[str], timeout: float = 300.0, on_output=None,
     while True:
         attempt += 1
         try:
-            _stream_once(args, timeout, on_output)
+            _stream_once(args, timeout, on_output, env=env)
             return
         except RuntimeError as exc:
             if attempt > retries or (retry_on is not None and not retry_on.search(str(exc))):
@@ -133,7 +139,9 @@ def run_visible(args: List[str], timeout: float) -> int:
 
 def capture_colab(args: List[str], input_text: Optional[str] = None, timeout: float = 90.0) -> tuple:
     """捕获 stdout+stderr；超时返回 TIMEOUT_EXIT、不可执行返回 OS_ERROR_EXIT。"""
-    env = dict(os.environ, REQUEST_TIMEOUT=str(max(30, min(90, int(timeout)))))
+    req_timeout = str(max(30, min(90, int(timeout))))
+    # REQUEST_TIMEOUT 供 jupyter_kernel_client（exec 内核握手），COLAB_CLI_REQUEST_TIMEOUT 供 colab-cli HTTP 请求。
+    env = dict(os.environ, REQUEST_TIMEOUT=req_timeout, COLAB_CLI_REQUEST_TIMEOUT=req_timeout)
     try:
         with _COLAB_LOCK:
             proc = subprocess.run([colab_bin(), *args], input=input_text, text=True,

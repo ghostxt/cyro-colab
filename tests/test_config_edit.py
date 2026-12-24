@@ -22,7 +22,7 @@ class ConfigEditTests(CryoTestCase):
         apps = {"demo": valid_cfg(gpu="L4", remote_port=8080, local_port=8080, max_cu_cap=5.0, note="旧")}
         payload = web_console.ConfigReq(config={
             "gpu": "g4", "remote_port": 7860, "local_port": 17860, "max_cu_cap": 20.0,
-            "idle_timeout_min": 30, "expose_mode": "vps", "public_base_url": "https://h3.example.com",
+            "idle_timeout_min": 30, "new_503_retries": 4, "expose_mode": "vps", "public_base_url": "https://h3.example.com",
             "cache_paths": ["/content/venv_h3"], "aria2_models": [],
             "start_cmd": "python3 app.py --port 7860", "note": "新备注",
         })
@@ -33,10 +33,20 @@ class ConfigEditTests(CryoTestCase):
         self.assertEqual(res["status"], "ok")
         self.assertEqual(res["app_name"], "demo")
         self.assertEqual(res["config"]["gpu"], "G4")
+        self.assertEqual(res["config"]["new_503_retries"], 4)
         self.assertEqual((res["config"]["remote_port"], res["config"]["local_port"]), (7860, 17860))
         self.assertEqual((res["config"]["max_cu_cap"], res["config"]["expose_mode"], res["config"]["public_base_url"]),
                          (20.0, "vps", "https://h3.example.com"))
         self.assertEqual(saved["demo"]["note"], "新备注")
+        self.assertEqual(saved["demo"]["new_503_retries"], 4)
+
+    def test_new_503_retries_defaults_and_clamping(self):
+        self.assertEqual(web_console.config.normalize_cfg(valid_cfg(aria2_models=[]))["new_503_retries"], 2)
+        self.assertEqual(web_console.config.normalize_cfg(valid_cfg(aria2_models=[], new_503_retries=0))["new_503_retries"], 0)
+        self.assertEqual(web_console.config.normalize_cfg(valid_cfg(aria2_models=[], new_503_retries=-3))["new_503_retries"], 0)
+        self.assertEqual(web_console.config.normalize_cfg(valid_cfg(aria2_models=[], new_503_retries=20))["new_503_retries"], 5)
+        k_cfg = valid_cfg(provider="kaggle", gpu="T4x2", max_cu_cap=0, aria2_models=[])
+        self.assertEqual(web_console.config.normalize_cfg(k_cfg)["new_503_retries"], 0)
 
     def test_api_config_rejects_missing_app_and_invalid_fields(self):
         with mock.patch.object(web_console.config, "load_apps", return_value={}):
@@ -163,7 +173,8 @@ class ConfigEditTests(CryoTestCase):
 
     def test_web_page_exposes_edit_button_and_modal_without_inner_html(self):
         page = web_console.PAGE.replace("__TOKEN_JSON__", json.dumps("tok")).replace("__WEB_PORT__", "9000")
-        for needle in ("api/config/", "api/idle/", "edit-modal", "编辑", "ed-save", "ed-json", "ed-idle-auto", "idle-switch", "idle-min-inp"):
+        for needle in ("api/config/", "api/idle/", "edit-modal", "编辑", "ed-save", "ed-json",
+                       "ed-idle-auto", "ed-new-retries", "new_503_retries", "idle-switch", "idle-min-inp"):
             self.assertIn(needle, page)
         self.assertNotIn("innerHTML", page)
         if shutil.which("node"):

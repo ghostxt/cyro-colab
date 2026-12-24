@@ -253,6 +253,96 @@ class KaggleBridgeAndConsoleTests(CryoTestCase):
             with self.assertRaises(RuntimeError) as caught:
                 kaggle_cli.push_kernel("demo", cfg, "print(1)")
         self.assertIn("uv tool install --force kaggle --with six", str(caught.exception))
+        quota_proc = subprocess.CompletedProcess([], 0, stdout="Kernel push error: Maximum batch GPU session count of 2 reached.\n", stderr="")
+        with mock.patch.object(kaggle_cli, "kaggle_bin", return_value="/bin/kaggle"), \
+                mock.patch.object(kaggle_cli.subprocess, "run", return_value=quota_proc):
+            with self.assertRaisesRegex(RuntimeError, "Maximum batch GPU session count of 2 reached"):
+                kaggle_cli.push_kernel("demo", cfg, "print(1)")
+
+    def test_kernel_status_parses_enum_and_plain_formats(self):
+        for out_txt, expected in (('alice/cryo-demo has status "KernelWorkerStatus.ERROR"', "error"),
+                                  ('alice/cryo-demo has status "KernelWorkerStatus.COMPLETE"', "complete"),
+                                  ('alice/cryo-demo has status "KernelWorkerStatus.RUNNING"', "running"),
+                                  ('alice/cryo-demo has status "queued"', "queued")):
+            proc = subprocess.CompletedProcess([], 0, stdout=out_txt + "\n", stderr="")
+            with mock.patch.object(kaggle_cli, "kaggle_bin", return_value="/bin/kaggle"), \
+                    mock.patch.object(kaggle_cli.subprocess, "run", return_value=proc):
+                self.assertEqual(kaggle_cli.kernel_status("alice/cryo-demo"), expected, out_txt)
+
+    def test_lease_diag_header_logs_and_fast_fails_on_ws_upgrade_rejection(self):
+        recorded = {}
+        class FakeApp:
+            def post(self, path): return lambda fn: recorded.setdefault(("POST", path), fn) or fn
+            def websocket(self, path): return lambda fn: recorded.setdefault(("WS", path), fn) or fn
+        kaggle_bridge.register_routes(FakeApp())
+        lease = kaggle_bridge.issue_lease("kdemo", "alice/cryo-kdemo")
+        ctx = session_manager.get_or_create_context("kdemo")
+        req = SimpleNamespace(headers={"authorization": "Bearer " + lease.token, "x-cryo-diag": "wss_err=HTTP/1.1 404 Not Found", "x-cryo-bridge-fails": "3"})
+        self.assertEqual(recorded[("POST", "/api/kaggle/lease/{app_name}")]("kdemo", req), {"status": "ok"})
+        self.assertTrue(lease.ready_event.is_set())
+        self.assertIn("Upgrade", lease.fatal_error); self.assertIn("404", lease.fatal_error)
+        self.assertIn("wss_err=HTTP/1.1 404 Not Found", "\n".join(ctx.logs))
+
+    def test_early_complete_or_error_fetches_kernel_output_tail(self):
+        self.allow_public_https(); self.patch_env(CRYO_KAGGLE_BRIDGE_URL="https://cryo.example.com", KAGGLE_USERNAME="alice")
+        kcfg = config.normalize_cfg({"provider": "kaggle", "gpu": "T4x2", "remote_port": 18089, "local_port": 18089, "work_dir": "/content/probe", "start_cmd": "exec app"})
+        (self.config_dir / "id_ed25519.pub").write_text("ssh-ed25519 AAAA test\n", encoding="utf-8")
+        ticks = iter([0.0, 0.0, 0.0, 25.0, 25.0, 25.0, 25.0])
+        with mock.patch.object(session_manager.config, "load_apps", return_value={"kdemo": kcfg}), \
+                mock.patch.object(kaggle_bridge, "port_free", return_value=True), \
+                mock.patch.object(kaggle_bridge, "ssh_identity", return_value=self.config_dir / "id_ed25519"), \
+                mock.patch.object(kaggle_cli, "push_kernel", return_value="alice/cryo-kdemo"), \
+                mock.patch.object(kaggle_cli, "kernel_status", return_value="complete"), \
+                mock.patch.object(kaggle_cli, "kernel_output_tail", return_value="[cryo] wss err: HTTP/1.1 404 Not Found"), \
+                mock.patch.object(kaggle_bridge.time, "time", side_effect=lambda: next(ticks, 25.0)):
+            session_manager.launch_app("kdemo")
+        ctx = session_manager.SESSION_REGISTRY["kdemo"]
+        self.assertEqual(ctx.status, "error"); self.assertIn("status=complete", ctx.last_message); self.assertIn("404 Not Found", ctx.last_message)
+
+    def test_ws_framing_handles_kex_and_64k_payloads_and_surfaces_ssh_stderr(self):
+        import socket, threading
+        script = kaggle_cli.render_entry_script("https://cryo.example.com", "wss://cryo.example.com", "demo", "tok", "ssh-ed25519 AAAA", 3600)
+        for token in ("PermitUserEnvironment yes", "/root/.ssh/environment", "usermod", "op in (0, 1, 2)", "select.select([ws, local]", "ws.pending()"):
+            self.assertIn(token, script)
+        self.assertNotIn("pump_local", script)
+        fn_src = "import secrets, socket, ssl, struct\ndef ws_send(" + script.split("def ws_send(", 1)[1].split("def bridge_once():", 1)[0]
+        ns = {}; exec(fn_src, ns)
+        s1, s2 = socket.socketpair()
+        self.addCleanup(s1.close); self.addCleanup(s2.close)
+        # 空闲超时（模拟 TLS 1.3 非应用记录）安全返回 (None, b'')
+        self.assertEqual(ns["ws_read_frame"](s2), (None, b""))
+        for sample in (b"SSH-2.0-OpenSSH_9.6\r\n", b"K" * 1400, b"Z" * 70000):
+            t = threading.Thread(target=ns["ws_send"], args=(s1, 2, sample)); t.start()
+            op, pay = ns["ws_read_frame"](s2); t.join(2)
+            self.assertEqual((op, pay), (2, sample))
+        self.allow_public_https(); self.patch_env(CRYO_KAGGLE_BRIDGE_URL="https://cryo.example.com", KAGGLE_USERNAME="alice")
+        kcfg = config.normalize_cfg({"provider": "kaggle", "gpu": "T4x2", "remote_port": 18089, "local_port": 18089, "work_dir": "/content/probe", "start_cmd": "exec app"})
+        (self.config_dir / "id_ed25519.pub").write_text("ssh-ed25519 AAAA test\n", encoding="utf-8")
+        def fake_push(app, cfg, entry, on_output=None):
+            lease = kaggle_bridge.get_lease(app); lease.local_ssh_port = 22222; lease.ready_event.set(); return "alice/cryo-kdemo"
+        def fake_tunnel(app, cfg, lease):
+            lease.ctl_sock_path.with_suffix(".err").write_text("Permission denied (publickey).\n", encoding="utf-8")
+            return SimpleNamespace(poll=lambda: 255, returncode=255, terminate=lambda: None, wait=lambda timeout=None: 255)
+        with mock.patch.object(session_manager.config, "load_apps", return_value={"kdemo": kcfg}), \
+                mock.patch.object(kaggle_bridge, "port_free", return_value=True), \
+                mock.patch.object(kaggle_bridge, "ssh_identity", return_value=self.config_dir / "id_ed25519"), \
+                mock.patch.object(kaggle_cli, "push_kernel", side_effect=fake_push), \
+                mock.patch.object(kaggle_bridge, "spawn_master_tunnel", side_effect=fake_tunnel):
+            session_manager.launch_app("kdemo")
+        self.assertIn("Permission denied (publickey).", session_manager.SESSION_REGISTRY["kdemo"].last_message)
+        # 看门狗发现隧道退出时应触发 ensure_master_tunnel 自愈而非直接结束守护
+        wctx = session_manager.get_or_create_context("kheal")
+        wctx.tunnel = SimpleNamespace(poll=lambda: 255, terminate=lambda: None, wait=lambda timeout=None: 255)
+        wlease = kaggle_bridge.KaggleLease("kheal", "tok", "alice/cryo-kheal")
+        waits = {"n": 0}
+        def w_wait(_s): waits["n"] += 1; return waits["n"] > 1
+        with mock.patch.object(wctx.stop_event, "wait", side_effect=w_wait), \
+                mock.patch.object(kaggle_bridge, "ensure_master_tunnel") as heal, \
+                mock.patch.object(kaggle_bridge, "ssh_python", return_value=(0, "GPU_UTIL:12\n")) as probe, \
+                mock.patch.object(kaggle_cli, "record_kaggle_hours"), \
+                mock.patch.object(kaggle_cli, "get_weekly_usage", return_value={"used_hours": 0.0, "limit_hours": 30.0}):
+            kaggle_bridge._watchdog_loop(wctx, kcfg, wlease, 0, "print(1)")
+        heal.assert_called_once(); probe.assert_called_once()
 
 
 if __name__ == "__main__":

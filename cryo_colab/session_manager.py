@@ -2,7 +2,7 @@
 """模块 3：SSH 隧道、保活看门狗与会话生命周期管理。"""
 from __future__ import annotations
 
-import atexit, collections, re, shlex, subprocess, sys, threading, time, traceback
+import atexit, collections, os, re, shlex, subprocess, sys, threading, time, traceback
 from typing import Dict, Optional
 
 from . import bootstrap_runner, colab_cli, config, drive_mount, kaggle_bridge, remote_bootstrap, user_store
@@ -23,7 +23,8 @@ WATCHDOG_PROBE_PY = (
     "print('CACHE_STATE:' + (p.read_text(errors='ignore').strip() if p.exists() else ''))\n"
     "print('GPU_UTIL:' + (str(max(vals)) if vals else 'NA'))\n")
 MAX_TUNNEL_HEALS = 3
-NEW_503_BACKOFF_S = (15, 30, 45)  # colab new 命中后端 503 时的重试退避（最多 3 次）
+# colab new 命中 503：默认内层 COLAB_CLI_ASSIGN_RETRIES=0，由外层按应用 new_503_retries(0..5, 默认 2) 统一退避重试。
+NEW_503_RETRIES, NEW_503_BACKOFF_S, NEW_INNER_ASSIGN_RETRIES = 2, (15, 30, 45), "0"
 
 
 class SessionContext:
@@ -33,7 +34,7 @@ class SessionContext:
         self.app_name, self.status, self.last_message = app_name, "idle", ""
         self.public_url, self.access_url, self.drive_auth_url, self.stage, self.cache_state = "", "", "", "", ""
         self.started_by, self.gpu, self.cu_session_id, self.burned_cu, self.end_reason = "", "L4", 0, 0.0, ""
-        self.idle_auto_stop: Optional[bool] = None; self.idle_timeout_min: Optional[int] = None
+        self.idle_auto_stop: Optional[bool] = None; self.idle_timeout_min: Optional[int] = None; self.active_jobs: int = 0
         self.stop_event, self.drive_go = threading.Event(), threading.Event()
         self.tunnel: Optional[subprocess.Popen] = None
         self.thread: Optional[threading.Thread] = None
@@ -196,7 +197,7 @@ def keepalive_and_watchdog(ctx: SessionContext, cfg: dict) -> None:
         timeout_min = int(cfg["idle_timeout_min"]) if ctx.idle_timeout_min is None else max(1, int(ctx.idle_timeout_min))
         grace = min(180, timeout_min * 60)
         if not auto_stop: idle_seconds = 0.0
-        elif now - started > grace: idle_seconds = idle_seconds + delta if util < 1 else 0
+        elif now - started > grace: idle_seconds = idle_seconds + delta if (util < 1 and getattr(ctx, "active_jobs", 0) <= 0) else 0
         idle_txt = ("闲置 %sm/%sm" % (int(idle_seconds) // 60, timeout_min)) if auto_stop else "闲置关机已关"
         message = "GPU %s%% | %s | 约耗 %.2f CU (%.2f/h %s)" % (util, idle_txt, burned, rate, "实测" if live_rate else "兜底未核实")
         ctx.status, ctx.last_message = "running", message
@@ -271,10 +272,11 @@ def launch_app(app_name: str, started_by: str = "") -> None:
         if colab_cli.session_alive(app_name):
             raise RuntimeError("会话 [" + app_name + "] 已存在，先 down 再启动")
         ctx.log("[1/4] 拉起 " + cfg["gpu"] + " 实例: " + app_name)
+        new_env = {"COLAB_CLI_ASSIGN_RETRIES": os.environ.get("COLAB_CLI_ASSIGN_RETRIES") or NEW_INNER_ASSIGN_RETRIES}
         colab_cli.run_stream(["new", "-s", app_name, "--gpu", cfg["gpu"]], timeout=300,
                              on_output=lambda line: ctx.log(line, echo=False),
-                             retry_on=colab_cli.BACKEND_503_RE, retries=3, backoff=NEW_503_BACKOFF_S,
-                             abort=ctx.stop_event)
+                             retry_on=colab_cli.BACKEND_503_RE, retries=cfg["new_503_retries"], backoff=NEW_503_BACKOFF_S,
+                             abort=ctx.stop_event, env=new_env)
         colab_cli.invalidate_snapshots()
         for _ in range(6):
             if colab_cli.session_alive(app_name):

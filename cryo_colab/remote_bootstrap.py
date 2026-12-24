@@ -225,7 +225,7 @@ def generate_remote_bootstrap(app_name: str, cfg: dict) -> str:
     add("trap finish EXIT")
     add("trap 'exit 130' INT TERM HUP")
     add("stage apt")
-    add("apt-get update -qq && apt-get install -y -qq aria2 zstd curl python3-venv > /dev/null")
+    add("(apt-get update -qq || true) && apt-get install -y -qq aria2 zstd curl python3-venv > /dev/null")
     add("stage always")
     add(cfg["always_cmd"])
     add("stage drive")

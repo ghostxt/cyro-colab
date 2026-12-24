@@ -314,6 +314,7 @@ def normalize_cfg(cfg: dict, gpu: Optional[str] = None) -> dict:
         "kaggle_datasets": k_datasets,
         "kaggle_models": k_models,
         "ready_timeout_sec": _bounded_int(cfg.get("ready_timeout_sec"), 300, 30, 3600),
+        "new_503_retries": _bounded_int(cfg.get("new_503_retries"), 0 if prov == "kaggle" else 2, 0, 5),
         "work_dir": work,
         "always_cmd": str(cfg.get("always_cmd") or "true").strip() or "true",
         "init_build_cmd": str(cfg.get("init_build_cmd") or ("mkdir -p " + shlex.quote(work))).strip(),

@@ -114,7 +114,7 @@ cryo-colab web
 - **登录与密码生命周期**：未登录访问 `/` 只返回不含敏感令牌的登录页；支持环境变量 `CRYO_ADMIN_PASSWORD` 首次自动播种管理员密码（立即以 `scrypt` 加盐哈希存入 `~/.config/cryo-colab/auth.db`，权限 `0600`，可用 `CRYO_AUTH_DB` 覆盖路径）。所有已登录用户可在右上角「改密码」在线修改密码；忘记密码可在服务器执行 `cryo-colab passwd <用户名>` 重置，管理员也可在网页「用户与账本」面板直接创建成员、设配额或重置密码（每次改密/重置均自增 `token_version`，旧设备 Cookie 立即失效）。
 - **角色与会话级 CU 估算账本**：`admin` 可管理用户、导入/编辑/删除项目配置并停止任意实例；`user`（普通成员）仅可查看面板、启停本人拉起的应用与修改个人密码。CU 账本按“谁点击启动”归属积分（多实例并发时按 GPU 档位基准权重分摊 `colab usage` 实测总速率；多人共用同一已启动端口时计入启动人名下），支持设置个人 `cu_limit` 配额上限（超额禁止启动，运行中超额自动由看门狗回收至 0 CU）。
 - **公网 HTTPS、Nginx 子路径反代与机场代理兼容（`nginx.conf.example` / `Caddyfile.example`）**：前端所有请求统一使用相对路径（如 `api/status`），并支持通过 `CRYO_ROOT_PATH=/cryo`（或反代头 `X-Forwarded-Prefix: /cryo`）同时兼容 Nginx 剥离前缀（`proxy_pass http://127.0.0.1:9000/;`）与原样透传（`proxy_pass http://127.0.0.1:9000;`）两种干净反代写法，无需任何 `sub_filter` 文本替换。监听地址可用 `CRYO_BIND_HOST=127.0.0.1` 收敛至本机回环，并设 `CRYO_ALLOWED_HOSTS=example.com`。登录 Cookie 采用不绑客户端 IP 的 HMAC 签名与按用户名计数防爆破，机场 `url-test` 切换出口节点不会掉线或误锁同节点他人。
-- 控制台默认监听 `http://0.0.0.0:9000`；换端口用 `cryo-colab web 19443` 或 `CRYO_WEB_PORT=19443`（手工运行 `uvicorn` 时同步设 `CRYO_WEB_PORT`）。系统自动化与部署脚本仍可通过请求头 `X-Cryo-Token`（`CRYO_API_TOKEN`）完成探活。
+- 控制台默认监听 `http://0.0.0.0:9000`；换端口用 `cryo-colab web 19443` 或 `CRYO_WEB_PORT=19443`（手工运行 `uvicorn` 时同步设 `CRYO_WEB_PORT`）。系统自动化与部署脚本仍可通过请求头 `X-Cryo-Token`（`CRYO_API_TOKEN`）完成探活。启动时自动按 `CRYO_ENV_FILE`、项目根目录 `.env`、`~/.config/cryo-colab/.env` 顺序加载环境文件（进程已有环境变量优先，模板见 `.env.example`）。
 - 支持实时查看 `colab usage` 余额与费率、查看活跃会话、在线导入 Notebook / JSON 配置，以及对每个应用执行 **拉起**、**销毁**、**查看状态**、**关闭**、**删除**。
 - **每个实例的启动日志可直接在控制台查看**：卡片右侧「日志」按钮打开日志弹窗，3s 轮询 `/api/logs/{name}`（登录用户均可读），覆盖 `[1/4]` 余额与余额闸门、`colab new` 实时输出、Drive 挂载、bootstrap 阶段迁移、SSH 隧道建立、就绪/销毁与报错全文；缓冲区有界 400 行，重启实例自动清空重记，实例销毁后仍可回看本次启动全过程。
 - **销毁**是强制动作：置位停止事件让保活立即退出（不等 90s 心跳），同步断掉本地 SSH 隧道，后台线程跑 `colab stop -s`，状态先 `stopping` 后 `stopped`；即使当前进程没有该应用的上下文（别的机器或上一次进程遗留的会话）也能清掉。CLI 等价命令 `cryo-colab destroy NAME`。
@@ -135,10 +135,29 @@ cryo-colab web
 - **阶段可观测**：`/content/.boot_stage` 与 `/api/status` 的 `stage` 字段展示 `apt → always → drive → cache_restore → build → models → wait_service → cache_save → ready`；`last_message` 还会带上远端 `timeline.txt` 最后一行（如 `pin:`/`engram`），`wait_service` 阶段不再是黑盒。
 
 ### 3.6 部署到远端
-- 仓库内的部署脚本（`deploy.sh`，本机运维专用、不入库）只做四件事：`rsync` 同步源码（保留远端 `apps.json`）→ 比对源码哈希 → 装依赖并重启 systemd user 单元 → 用 `X-Cryo-Token` 调 `/api/status` 验收并打印余额。
+- 仓库内的部署脚本（`deploy.sh`，本机运维专用、不入库）只做四件事：`rsync` 同步源码（保留远端 `apps.json` 与 `.env`）→ 比对源码哈希 → 装依赖并重启 systemd user 单元 → 用 `X-Cryo-Token` 调 `/api/status` 验收并打印余额。
 - 脚本不在部署时改远端源码或 `sed -i` 单元文件；缺 `CRYO_ALLOWED_HOSTS`、`CRYO_BIND_PORT` 与实际监听不一致只提示，不偷偷改。
 - 所有参数可用环境变量覆盖：`CRYO_DEPLOY_HOST` / `CRYO_DEPLOY_DIR`（默认远端 `$HOME/cryo-colab`）/ `CRYO_DEPLOY_SERVICE` / `CRYO_DEPLOY_PORT` / `CRYO_PUBLIC_HOST` / `CRYO_DEPLOY_KEY`。
 - 哈希不一致直接以退出码 3 失败，杜绝“rsync 成功、远端跑的还是旧代码”。
+
+### 3.7 通用异步任务网关 API（Colab / Kaggle 统一）
+- 适用于音频合成、图像生成、模型推理等长耗时远程调用。无论应用配置为 `provider="colab"` 还是 `provider="kaggle"`，实例未启动时自动后台拉起，已热态运行时直接复用 `127.0.0.1:<local_port>`，单应用严格串行消费（并发度 `1`）。
+- 请求体与上游响应字节流原样透传（支持 `application/json`、`multipart/form-data`、`audio/wav`、`image/png` 等任意内容类型），元数据持久化于 `auth.db` 的 `async_jobs` 表，载荷文件落盘至 `~/.config/cryo-colab/job_spool`（可用 `CRYO_JOB_SPOOL_DIR`、`CRYO_JOB_TTL_SEC`、`CRYO_JOB_MAX_REQ_BYTES`、`CRYO_JOB_MAX_RES_BYTES`、`CRYO_JOB_MAX_SPOOL_BYTES` 覆盖）。
+```bash
+# 1. 提交异步任务（支持 after=keep 复用热实例，或 after=stop 队列排空后自动销毁）
+curl -X POST "https://example.com/colab/api/jobs/my-tts?path=/v1/audio/speech&after=stop" \
+  -H "X-Cryo-Token: $CRYO_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"input":"hello","voice":"default"}'
+
+# 2. 轮询状态（queued -> booting -> running -> succeeded/failed/canceled）
+curl -H "X-Cryo-Token: $CRYO_API_TOKEN" \
+  "https://example.com/colab/api/jobs/<job_id>"
+
+# 3. 按上游原始 Content-Type 下载结果（音频/图片/JSON 等）
+curl -H "X-Cryo-Token: $CRYO_API_TOKEN" \
+  -o output.wav "https://example.com/colab/api/jobs/<job_id>/result"
+```
 
 ---
 
@@ -169,7 +188,7 @@ python3 -B -W error -m unittest discover -s tests -p "test_*.py" -v
 | `SERVICE_NOT_READY timeout=…s` | **视服务定性** | 启动本来就慢（`deepseek` 实测约 780s）→ 用新代码（`vm/boot.sh` 类应用自动 1200s）；若日志报参数/路径错误则归为 **`[实现 Bug]`**。 |
 | `BOOT_FAILED rc=missing(引导脚本已退出)` | **自愈判定** | 引导脚本已死却没留 `.boot_rc`（内核重启 / 包装进程被杀）。现由 `pgrep /content/bootstrap.sh` 判定，不再当成“还在引导”白烧 CU。 |
 | 免费账号下 SSH 隧道刚建好即断开、或 `colab new` 配额被拒 | **`[外部依赖限制]`** | Google Colab 平台对免费/0 CU 账号限制 SSH 与 GPU 分配。看门狗与 `finally` 会自动清理退出。 |
-| `colab new` 报 `…/assign?...: Service Unavailable`（HTTP 503 的 reason 短语，不含数字码） | **`[外部依赖限制]`** | 高峰期 Colab 后端容量不足，实例分配失败。colab-cli 内部先按 10/20/40s 退避重试 3 次（502/503/504 均覆盖），CryoColab 外层再按 15/30/45s 重试 3 次（期间「强行中断销毁」可立即取消），仍失败才进入 error；命令输出尾部与重试记录见卡片「日志」弹窗。 |
+| `colab new` 报 `…/assign?...: Service Unavailable` 或 `HTTP 503` | **`[外部依赖限制]`** | 高峰期 Colab 后端容量不足，实例分配失败。CryoColab 默认将 `colab-cli` 内层重试设为 `COLAB_CLI_ASSIGN_RETRIES=0`（允许外部环境变量覆盖），改由外层按应用配置项 `new_503_retries`（`0..5`，Colab 默认 `2`，可在 Web 编辑弹窗调整）执行 15/30/45s 退避重试（期间「强行中断销毁」可立即取消，避免双层叠加放大请求触发风控），仍失败才进入 error；命令输出尾部与重试记录见卡片「日志」弹窗。 |
 | `LLAMA_LAYOUT_NOT_FOUND` / `MODEL_MISSING_<n>` / 权重链接 404 | **`[外部依赖限制]`** | 上游 GitHub Release 产物结构或 HuggingFace 仓库文件路径变更。更新 `config.py` 或 `remote_bootstrap.py`。 |
 | `CACHE_CORRUPT_REBUILD` | **正常自愈** | 检测到上次云盘缓存包未写完或损坏，自动删除残片并回退 `FIRST_RUN_BUILD` 重建。 |
 | `SERVICE_EXITED`（附 `/content/cryo_service.log` 末尾 50 行） | **视日志内容定性** | 若日志报路径/引号/环境变量拼接错误归为 **`[实现 Bug]`**；若报云端底层 CUDA Driver 与预编译包不兼容归为 **`[外部依赖限制]`**。 |

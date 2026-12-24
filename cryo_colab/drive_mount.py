@@ -9,13 +9,7 @@
 """
 from __future__ import annotations
 
-import json
-import os
-import re
-import shutil
-import subprocess
-import threading
-import time
+import json, os, re, shutil, subprocess, threading, time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -240,26 +234,39 @@ def _resolve_rclone_remote(log_fn: Optional[Callable[[str], None]] = None) -> Op
 
 
 def _build_rclone_mount_code(env_vars: Dict[str, str], extra_args: List[str]) -> str:
-    """生成远端 Colab VM 内以纯环境变量无头挂载 `/content/drive/MyDrive` 的 Python 代码。"""
+    """生成远端 Colab VM 内免 apt fuse3 冲突、挂载 /tmp/cryo-gdrive 并软链 /content/drive/MyDrive 的 Python 代码。"""
     env_items = ", ".join(f"{k}={v!r}" for k, v in env_vars.items())
     args_tail = ("".join(", " + repr(a) for a in extra_args)) if extra_args else ""
     return (
-        "import os, subprocess, time\n"
-        "mp = '/content/drive/MyDrive'\n"
-        "if os.path.ismount(mp):\n"
+        "import os, pathlib, shutil, subprocess, time, urllib.request, zipfile\n"
+        "mp, real_mp = '/content/drive/MyDrive', '/tmp/cryo-gdrive'\n"
+        "if os.path.ismount(mp) or os.path.ismount('/content/drive') or (os.path.ismount(real_mp) and os.path.isdir(mp)):\n"
         "    print('RCLONE_MOUNT_OK')\n"
         "else:\n"
-        "    os.makedirs(mp, exist_ok=True)\n"
-        "    subprocess.run(['bash', '-c', 'command -v rclone >/dev/null && command -v fusermount3 >/dev/null || '\n"
-        "                    '(apt-get update -qq && apt-get install -y -qq rclone fuse3 >/dev/null)'], check=True)\n"
+        "    if not (shutil.which('fusermount') or shutil.which('fusermount3')):\n"
+        "        subprocess.run(['bash', '-c', '(apt-get update -qq || true) && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends fuse >/dev/null'], check=True)\n"
+        "    if not shutil.which('rclone'):\n"
+        "        zpath = '/tmp/rclone.zip'\n"
+        "        for u in ('https://downloads.rclone.org/rclone-current-linux-amd64.zip', 'https://github.com/rclone/rclone/releases/latest/download/rclone-current-linux-amd64.zip'):\n"
+        "            try: urllib.request.urlretrieve(u, zpath); break\n"
+        "            except Exception:\n"
+        "                if 'github.com' in u: raise\n"
+        "        with zipfile.ZipFile(zpath) as zf:\n"
+        "            entry = [n for n in zf.namelist() if n.endswith('/rclone')][0]\n"
+        "            pathlib.Path('/usr/local/bin/rclone').write_bytes(zf.read(entry))\n"
+        "        os.chmod('/usr/local/bin/rclone', 0o755); os.remove(zpath)\n"
+        "    os.makedirs(real_mp, exist_ok=True); os.makedirs('/content/drive', exist_ok=True)\n"
         "    env = dict(os.environ, " + env_items + ")\n"
-        "    subprocess.run(['rclone', 'mount', 'cryo:', mp, '--config', '/dev/null', '--daemon', '--drive-use-trash=false',\n"
-        "                    '--log-file', '/tmp/rclone.log', '--log-level', 'NOTICE',\n"
-        "                    '--contimeout', '30s', '--timeout', '60s', '--low-level-retries', '3', '--retries', '3'"
+        "    if not os.path.ismount(real_mp):\n"
+        "        subprocess.run(['rclone', 'mount', 'cryo:', real_mp, '--config', '/dev/null', '--daemon', '--drive-use-trash=false',\n"
+        "                        '--log-file', '/tmp/rclone.log', '--log-level', 'NOTICE',\n"
+        "                        '--contimeout', '30s', '--timeout', '60s', '--low-level-retries', '3', '--retries', '3'"
         + args_tail + "], env=env, check=True)\n"
         "    for _ in range(20):\n"
-        "        if os.path.ismount(mp):\n"
-        "            print('RCLONE_MOUNT_OK'); break\n"
+        "        if os.path.ismount(real_mp):\n"
+        "            if os.path.islink(mp) or os.path.isfile(mp): os.unlink(mp)\n"
+        "            elif os.path.isdir(mp): shutil.rmtree(mp)\n"
+        "            os.symlink(real_mp, mp); print('RCLONE_MOUNT_OK'); break\n"
         "        time.sleep(1)\n"
     )
 

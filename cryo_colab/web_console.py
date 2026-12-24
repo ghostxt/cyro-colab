@@ -6,7 +6,7 @@ import hmac, json, os, secrets, threading
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from . import auth_page, auth_web, colab_cli, config, drive_mount, kaggle_bridge, kaggle_cli, notebook_parser, session_manager, user_store
+from . import auth_page, auth_web, colab_cli, config, drive_mount, job_gateway, kaggle_bridge, kaggle_cli, notebook_parser, session_manager, user_store
 from .web_page import PAGE
 
 try:  # pragma: no cover - 取决于运行环境是否安装 Web 依赖
@@ -55,8 +55,9 @@ def _env_set(name: str) -> set:
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    job_gateway.reconcile_interrupted_jobs()
     try: yield
-    finally: session_manager.stop_everything()
+    finally: job_gateway.shutdown_workers(); session_manager.stop_everything()
 
 app = FastAPI(lifespan=_lifespan)
 
@@ -335,7 +336,7 @@ def api_delete(app_name: str, request: Request):
     with session_manager.SESSION_LOCK: session_manager.SESSION_REGISTRY.pop(app_name, None)
     return {"status": "deleted"}
 
-auth_web.register_routes(app); kaggle_bridge.register_routes(app)
+auth_web.register_routes(app); kaggle_bridge.register_routes(app); job_gateway.register_routes(app)
 
 def serve(port: int = 0) -> None:
     global WEB_PORT

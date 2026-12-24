@@ -262,6 +262,7 @@ class ColabCliAdapterTests(CryoTestCase):
         self.assertEqual(run.call_args.kwargs["input"], "print('x')")
         self.assertEqual(run.call_args.kwargs["timeout"], 120)
         self.assertEqual(run.call_args.kwargs["env"]["REQUEST_TIMEOUT"], "90")
+        self.assertEqual(run.call_args.kwargs["env"]["COLAB_CLI_REQUEST_TIMEOUT"], "90")
         self.assertTrue(run.call_args.kwargs["text"])
         self.assertTrue(run.call_args.kwargs["capture_output"])
 
