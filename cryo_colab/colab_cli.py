@@ -20,18 +20,16 @@ import shutil
 import subprocess
 import threading
 import time
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from .config import _die
 
 TIMEOUT_EXIT = 124
 OS_ERROR_EXIT = 127
-# colab-cli 的 ColabRequestError 可能带 HTTP reason 短语（"Service Unavailable"，无数字 503）
-# 或直接报 "HTTP 503"，因此同时匹配两者；不匹配 502/504。
-BACKEND_503_RE = re.compile(
-    r"\b(?:(?:503\s+)?service\s+unavailable|http\s+503)\b",
-    re.IGNORECASE,
-)
+# colab-cli 的 ColabRequestError 只带 HTTP reason 短语（"Service Unavailable"，无数字 503），
+# 因此匹配 "503 Service Unavailable" 与裸 "Service Unavailable" 两种写法；不匹配 502/504 的 reason。
+BACKEND_503_RE = re.compile(r"\b(?:503\s+)?service\s+unavailable\b", re.IGNORECASE)
 _COLAB_LOCK = threading.RLock()
 _SNAPSHOT_LOCK = threading.RLock()
 _SNAPSHOTS: Dict[Tuple[str, ...], Tuple[float, int, str]] = {}
@@ -50,21 +48,38 @@ def colab_bin() -> str:
     return found
 
 
+def colab_python() -> str:
+    """从本机 `colab` 脚本首行 shebang 解析其所属 Python 解释器；非真实脚本时返回空串。"""
+    try:
+        bin_path = Path(colab_bin())
+        if not bin_path.is_file():
+            return ""
+        first = bin_path.read_text(encoding="utf-8", errors="ignore").splitlines()[0].strip()
+    except (OSError, IndexError):
+        return ""
+    if first.startswith("#!"):
+        parts = first[2:].strip().split()
+        if parts:
+            cand = Path(parts[-1] if parts[0].endswith("env") and len(parts) > 1 else parts[0])
+            if cand.is_file():
+                return str(cand)
+    sibling = bin_path.resolve().parent / "python3"
+    return str(sibling) if sibling.is_file() else ""
+
+
 def _print_cmd(cmd: List[str]) -> None:
     """以可直接复制回终端的 shell 形式回显将执行的 colab 命令。"""
     print("+", " ".join(shlex.quote(part) for part in cmd), flush=True)
 
 
-def _stream_once(args: List[str], timeout: float, on_output,
-                 env: Optional[Dict[str, str]] = None) -> None:
+def _stream_once(args: List[str], timeout: float, on_output) -> None:
     """单次执行并逐行 tee：实时透传终端 + 回调 + 保留尾部；超时杀进程，非零退出附尾部抛出。"""
     cmd = [colab_bin(), *args]
     _print_cmd(cmd)
-    proc_env = {**os.environ, **env} if env else None
     tail: List[str] = []
     with _COLAB_LOCK:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, errors="replace", env=proc_env)
+                                text=True, errors="replace")
         lines: "queue.Queue[Optional[str]]" = queue.Queue()
 
         def pump() -> None:
@@ -97,8 +112,7 @@ def _stream_once(args: List[str], timeout: float, on_output,
 
 
 def run_stream(args: List[str], timeout: float = 300.0, on_output=None,
-               retry_on=None, retries: int = 0, backoff: tuple = (15, 30, 45), abort=None,
-               env: Optional[Dict[str, str]] = None) -> None:
+               retry_on=None, retries: int = 0, backoff: tuple = (15, 30, 45), abort=None) -> None:
     """透传输出执行 colab 子命令；超时或非零退出统一转成 RuntimeError（附输出尾部）。
 
     retries > 0 时按 backoff 退避重试：retry_on（正则）命中错误信息才重试，
@@ -108,7 +122,7 @@ def run_stream(args: List[str], timeout: float = 300.0, on_output=None,
     while True:
         attempt += 1
         try:
-            _stream_once(args, timeout, on_output, env=env)
+            _stream_once(args, timeout, on_output)
             return
         except RuntimeError as exc:
             if attempt > retries or (retry_on is not None and not retry_on.search(str(exc))):
@@ -139,9 +153,7 @@ def run_visible(args: List[str], timeout: float) -> int:
 
 def capture_colab(args: List[str], input_text: Optional[str] = None, timeout: float = 90.0) -> tuple:
     """捕获 stdout+stderr；超时返回 TIMEOUT_EXIT、不可执行返回 OS_ERROR_EXIT。"""
-    req_timeout = str(max(30, min(90, int(timeout))))
-    # REQUEST_TIMEOUT 供 jupyter_kernel_client（exec 内核握手），COLAB_CLI_REQUEST_TIMEOUT 供 colab-cli HTTP 请求。
-    env = dict(os.environ, REQUEST_TIMEOUT=req_timeout, COLAB_CLI_REQUEST_TIMEOUT=req_timeout)
+    env = dict(os.environ, REQUEST_TIMEOUT=str(max(30, min(90, int(timeout)))))
     try:
         with _COLAB_LOCK:
             proc = subprocess.run([colab_bin(), *args], input=input_text, text=True,

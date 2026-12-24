@@ -2,10 +2,10 @@
 """模块 3：SSH 隧道、保活看门狗与会话生命周期管理。"""
 from __future__ import annotations
 
-import atexit, collections, os, re, shlex, subprocess, sys, threading, time, traceback
+import atexit, collections, re, shlex, subprocess, sys, threading, time, traceback
 from typing import Dict, Optional
 
-from . import bootstrap_runner, colab_cli, config, drive_mount, kaggle_bridge, remote_bootstrap, user_store
+from . import bootstrap_runner, colab_cli, colab_public_api, config, drive_mount, kaggle_bridge, remote_bootstrap, user_store
 from .ssh_tunnel import port_free, ssh_identity
 
 SESSION_LOCK = threading.RLock()
@@ -23,8 +23,7 @@ WATCHDOG_PROBE_PY = (
     "print('CACHE_STATE:' + (p.read_text(errors='ignore').strip() if p.exists() else ''))\n"
     "print('GPU_UTIL:' + (str(max(vals)) if vals else 'NA'))\n")
 MAX_TUNNEL_HEALS = 3
-# colab new 命中 503：默认内层 COLAB_CLI_ASSIGN_RETRIES=0，由外层按应用 new_503_retries(0..5, 默认 2) 统一退避重试。
-NEW_503_RETRIES, NEW_503_BACKOFF_S, NEW_INNER_ASSIGN_RETRIES = 2, (15, 30, 45), "0"
+NEW_503_BACKOFF_S = (15, 30, 45)  # colab new 命中后端 503 时的重试退避（最多 3 次）
 
 
 class SessionContext:
@@ -33,8 +32,13 @@ class SessionContext:
     def __init__(self, app_name: str):
         self.app_name, self.status, self.last_message = app_name, "idle", ""
         self.public_url, self.access_url, self.drive_auth_url, self.stage, self.cache_state = "", "", "", "", ""
-        self.started_by, self.gpu, self.cu_session_id, self.burned_cu, self.end_reason = "", "L4", 0, 0.0, ""
+<<<<<<< HEAD
+        self.started_by, self.gpu, self.cu_session_id, self.burned_cu, self.end_reason, self.runtime_id = "", "L4", 0, 0.0, "", ""
         self.idle_auto_stop: Optional[bool] = None; self.idle_timeout_min: Optional[int] = None; self.active_jobs: int = 0
+=======
+        self.started_by, self.gpu, self.cu_session_id, self.burned_cu, self.end_reason = "", "L4", 0, 0.0, ""
+        self.idle_auto_stop: Optional[bool] = None; self.idle_timeout_min: Optional[int] = None
+>>>>>>> parent of f664b5b (feat: 新增异步任务网关、.env 自动加载与可配置 503 重试策略)
         self.stop_event, self.drive_go = threading.Event(), threading.Event()
         self.tunnel: Optional[subprocess.Popen] = None
         self.thread: Optional[threading.Thread] = None
@@ -102,20 +106,21 @@ def safe_stop_session(session_name: str) -> None:
     if kaggle_bridge.has_lease(session_name) or (config.load_apps().get(session_name) or {}).get("provider") == "kaggle":
         kaggle_bridge.stop_kaggle_session(session_name, ctx); return
     log = ctx.log if ctx is not None else print
+    runtime_id = getattr(ctx, "runtime_id", "") if ctx is not None else ""
     if ctx is not None:
-        ctx.stop_event.set()
-        terminate_tunnel(ctx)
-    code, out = colab_cli.capture_colab(["stop", "-s", session_name], timeout=90)
-    colab_cli.invalidate_snapshots()
-    if code != 0:
-        log("colab stop 返回 %s: %s" % (code, out[:200]))
+        ctx.stop_event.set(); terminate_tunnel(ctx)
+    if not colab_public_api.try_stop_via_public_api(session_name, runtime_id, log):
+        code, out = colab_cli.capture_colab(["stop", "-s", session_name], timeout=90)
+        colab_cli.invalidate_snapshots()
+        if code != 0:
+            log("colab stop 返回 %s: %s" % (code, out[:200]))
     for _ in range(3):
         if not colab_cli.session_alive(session_name):
             log("实例 [%s] 已停止，回到 0 CU。" % session_name)
             if ctx is not None:
                 if ctx.status != "error":
                     ctx.status, ctx.last_message = "stopped", "实例已销毁"
-                ctx.public_url, ctx.access_url, ctx.drive_auth_url, ctx.stage, ctx.cache_state, ctx.idle_auto_stop = "", "", "", "", "", False
+                ctx.public_url, ctx.access_url, ctx.drive_auth_url, ctx.stage, ctx.cache_state, ctx.idle_auto_stop, ctx.runtime_id = "", "", "", "", "", False, ""
             return
         time.sleep(3)
     colab_cli.capture_colab(["stop", "-s", session_name], timeout=90)
@@ -197,7 +202,7 @@ def keepalive_and_watchdog(ctx: SessionContext, cfg: dict) -> None:
         timeout_min = int(cfg["idle_timeout_min"]) if ctx.idle_timeout_min is None else max(1, int(ctx.idle_timeout_min))
         grace = min(180, timeout_min * 60)
         if not auto_stop: idle_seconds = 0.0
-        elif now - started > grace: idle_seconds = idle_seconds + delta if (util < 1 and getattr(ctx, "active_jobs", 0) <= 0) else 0
+        elif now - started > grace: idle_seconds = idle_seconds + delta if util < 1 else 0
         idle_txt = ("闲置 %sm/%sm" % (int(idle_seconds) // 60, timeout_min)) if auto_stop else "闲置关机已关"
         message = "GPU %s%% | %s | 约耗 %.2f CU (%.2f/h %s)" % (util, idle_txt, burned, rate, "实测" if live_rate else "兜底未核实")
         ctx.status, ctx.last_message = "running", message
@@ -252,7 +257,7 @@ def launch_app(app_name: str, started_by: str = "") -> None:
         ctx.log("==== 启动 [%s] PROVIDER=kaggle GPU=%s 操作人=%s ====" % (app_name, cfg["gpu"], ctx.started_by or "cli"))
         kaggle_bridge.run_kaggle_lifecycle(ctx, app_name, cfg, _ensure_running, WATCHDOG_PROBE_PY)
         return
-    ctx.gpu, ctx.burned_cu, ctx.end_reason = cfg["gpu"], 0.0, ""
+    ctx.gpu, ctx.burned_cu, ctx.end_reason, ctx.runtime_id = cfg["gpu"], 0.0, "", ""
     ctx.idle_auto_stop, ctx.idle_timeout_min = False, int(cfg["idle_timeout_min"])
     if ctx.started_by and ctx.cu_session_id <= 0:
         ctx.cu_session_id = user_store.begin_cu_session(app_name, ctx.started_by, cfg["gpu"])
@@ -267,33 +272,41 @@ def launch_app(app_name: str, started_by: str = "") -> None:
         _ensure_running(ctx, app_name)
         ctx.log("提醒: 免费且 CU 余额不为正时，Colab 可停掉 SSH 与绕过笔记本的网页入口。")
         usage = colab_cli.parse_usage(colab_cli.capture_colab(["usage"], timeout=60)[1])
+<<<<<<< HEAD
+        if usage["balance"] is not None and usage["balance"] <= 0.5: raise RuntimeError("CU 余额不足（" + str(usage["balance"]) + "），拒绝启动")
+        if colab_cli.session_alive(app_name): raise RuntimeError("会话 [" + app_name + "] 已存在，先 down 再启动")
+        backend, quota_project = colab_public_api.resolve_create_backend()
+        if backend == "public_api":
+            ctx.log("[1/4] 通过 Public API 拉起 " + cfg["gpu"] + " 实例: " + app_name)
+            ctx.runtime_id = colab_public_api.create_runtime(app_name, cfg["gpu"], quota_project, timeout=300, retries=cfg["new_503_retries"], backoff=NEW_503_BACKOFF_S, abort=ctx.stop_event, on_output=lambda line: ctx.log(line, echo=False)).get("runtime_id", "")
+        else:
+            ctx.log("[1/4] 拉起 " + cfg["gpu"] + " 实例: " + app_name)
+            new_env = {"COLAB_CLI_ASSIGN_RETRIES": os.environ.get("COLAB_CLI_ASSIGN_RETRIES") or NEW_INNER_ASSIGN_RETRIES}
+            colab_cli.run_stream(["new", "-s", app_name, "--gpu", cfg["gpu"]], timeout=300, on_output=lambda line: ctx.log(line, echo=False), retry_on=colab_cli.BACKEND_503_RE, retries=cfg["new_503_retries"], backoff=NEW_503_BACKOFF_S, abort=ctx.stop_event, env=new_env)
+=======
         if usage["balance"] is not None and usage["balance"] <= 0.5:
             raise RuntimeError("CU 余额不足（" + str(usage["balance"]) + "），拒绝启动")
         if colab_cli.session_alive(app_name):
             raise RuntimeError("会话 [" + app_name + "] 已存在，先 down 再启动")
         ctx.log("[1/4] 拉起 " + cfg["gpu"] + " 实例: " + app_name)
-        new_env = {"COLAB_CLI_ASSIGN_RETRIES": os.environ.get("COLAB_CLI_ASSIGN_RETRIES") or NEW_INNER_ASSIGN_RETRIES}
         colab_cli.run_stream(["new", "-s", app_name, "--gpu", cfg["gpu"]], timeout=300,
                              on_output=lambda line: ctx.log(line, echo=False),
-                             retry_on=colab_cli.BACKEND_503_RE, retries=cfg["new_503_retries"], backoff=NEW_503_BACKOFF_S,
-                             abort=ctx.stop_event, env=new_env)
+                             retry_on=colab_cli.BACKEND_503_RE, retries=3, backoff=NEW_503_BACKOFF_S,
+                             abort=ctx.stop_event)
+>>>>>>> parent of f664b5b (feat: 新增异步任务网关、.env 自动加载与可配置 503 重试策略)
         colab_cli.invalidate_snapshots()
         for _ in range(6):
-            if colab_cli.session_alive(app_name):
-                break
+            if colab_cli.session_alive(app_name): break
             time.sleep(5)
-        else:
-            raise RuntimeError("会话未建立（配额/登录问题），中止")
+        else: raise RuntimeError("会话未建立（配额/登录问题），中止")
         created = True
         _ensure_running(ctx, app_name, True)
         _mount_drive(ctx, cfg, app_name)
         _ensure_running(ctx, app_name, True)
-        ctx.log("[3/4] 生成并执行 bootstrap（本地超时 %ss，就绪超时 %ss）"
-                % (config.BOOTSTRAP_TIMEOUT_S, cfg["ready_timeout_sec"]))
+        ctx.log("[3/4] 生成并执行 bootstrap（本地超时 %ss，就绪超时 %ss）" % (config.BOOTSTRAP_TIMEOUT_S, cfg["ready_timeout_sec"]))
         bootstrap_runner.run(ctx, app_name, cfg, _ensure_running)
         _ensure_running(ctx, app_name, True)
-        if not port_free(cfg["local_port"]):
-            raise RuntimeError("本地端口 " + str(cfg["local_port"]) + " 已被占用")
+        if not port_free(cfg["local_port"]): raise RuntimeError("本地端口 " + str(cfg["local_port"]) + " 已被占用")
         ctx.log("[4/4] 建立 SSH 端口转发（本地端口 %s -> 远端端口 %s）" % (cfg["local_port"], cfg["remote_port"]))
         tunnel = spawn_ssh_tunnel(app_name, cfg); ctx.tunnel = tunnel; time.sleep(3)
         if tunnel.poll() is not None: raise RuntimeError("SSH 隧道建立失败 exit=" + str(tunnel.returncode))

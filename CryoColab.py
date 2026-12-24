@@ -31,8 +31,6 @@ _OWNER_MODULES = (
     cryo_colab.auth_page,
     cryo_colab.kaggle_cli,
     cryo_colab.kaggle_bridge,
-    cryo_colab.job_gateway,
-    cryo_colab.env_loader,
 )
 _EXTRA_PRIVATE_EXPORTS = {"_STOPPING", "_lifespan", "_thread_launch"}
 _OWNERS = {}

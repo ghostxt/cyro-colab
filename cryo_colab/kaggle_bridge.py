@@ -2,7 +2,16 @@
 """Kaggle 免费层反向 WSS 桥接、租约鉴权、OpenSSH ControlMaster 与实例生命周期管理。"""
 from __future__ import annotations
 
-import asyncio, contextlib, hmac, os, secrets, subprocess, tempfile, threading, time, urllib.parse
+import asyncio
+import contextlib
+import hmac
+import os
+import secrets
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Optional, Tuple
@@ -17,7 +26,8 @@ except ImportError:  # pragma: no cover
 
 LEASE_LOCK = threading.RLock()
 LEASES: Dict[str, "KaggleLease"] = {}
-BRIDGE_CONNECT_TIMEOUT_S, ORPHAN_TIMEOUT_S, MAX_TUNNEL_HEALS = 300, 300, 3
+BRIDGE_CONNECT_TIMEOUT_S = 300
+ORPHAN_TIMEOUT_S = 300
 
 
 @dataclass
@@ -29,49 +39,66 @@ class KaggleLease:
     last_seen: float = field(default_factory=time.time)
     revoked: bool = False
     local_ssh_port: int = 0
-    ctl_sock_path: Path = field(default_factory=lambda: (Path("/tmp") if Path("/tmp").is_dir() else Path(tempfile.gettempdir())) / ("cryo-kssh-" + secrets.token_hex(6) + ".sock"))
+    ctl_sock_path: Path = field(default_factory=lambda: Path(tempfile.gettempdir()) / ("cryo-kssh-" + secrets.token_hex(6) + ".sock"))
     ready_event: threading.Event = field(default_factory=threading.Event)
-    last_diag: str = ""
-    fatal_error: str = ""
 
 
 def resolve_bridge_urls() -> Tuple[str, str]:
     """解析控制面公网回调地址，返回 (http_base, ws_base)。"""
     raw = (os.environ.get("CRYO_KAGGLE_BRIDGE_URL") or "").strip().rstrip("/")
-    if not raw: raise RuntimeError("未配置 CRYO_KAGGLE_BRIDGE_URL（需填写控制面公网 HTTPS 地址供 Kaggle 容器反向回连）")
-    parsed, allow_local = urllib.parse.urlparse(raw), os.environ.get("CRYO_ALLOW_LOCAL_BRIDGE") == "1"
-    if parsed.scheme == "https" and parsed.hostname: ws_scheme = "wss"
-    elif allow_local and parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost"}: ws_scheme = "ws"
-    else: raise RuntimeError("非法 CRYO_KAGGLE_BRIDGE_URL（须为 https:// 地址）: " + raw)
-    return raw, ws_scheme + raw[len(parsed.scheme):]
+    if not raw:
+        raise RuntimeError("未配置 CRYO_KAGGLE_BRIDGE_URL（需填写控制面公网 HTTPS 地址供 Kaggle 容器反向回连）")
+    parsed = urllib.parse.urlparse(raw)
+    allow_local = os.environ.get("CRYO_ALLOW_LOCAL_BRIDGE") == "1"
+    if parsed.scheme == "https" and parsed.hostname:
+        ws_scheme = "wss"
+    elif allow_local and parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost"}:
+        ws_scheme = "ws"
+    else:
+        raise RuntimeError("非法 CRYO_KAGGLE_BRIDGE_URL（须为 https:// 地址）: " + raw)
+    ws_base = ws_scheme + raw[len(parsed.scheme):]
+    return raw, ws_base
+
 
 def issue_lease(app_name: str, kernel_ref: str = "") -> KaggleLease:
     app_name = config.validate_app_name(app_name)
     lease = KaggleLease(app_name=app_name, token=secrets.token_urlsafe(32), kernel_ref=kernel_ref)
     with LEASE_LOCK:
-        if (old := LEASES.get(app_name)) is not None: old.revoked = True; old.ready_event.set()
+        old = LEASES.get(app_name)
+        if old is not None:
+            old.revoked = True
+            old.ready_event.set()
         LEASES[app_name] = lease
     return lease
 
+
 def get_lease(app_name: str) -> Optional[KaggleLease]:
     with LEASE_LOCK: return LEASES.get(app_name)
-def has_lease(app_name: str) -> bool: return get_lease(app_name) is not None
+
+def has_lease(app_name: str) -> bool:
+    return get_lease(app_name) is not None
+
 def revoke_lease(app_name: str) -> None:
     with LEASE_LOCK:
-        if (lease := LEASES.get(app_name)) is not None:
+        lease = LEASES.get(app_name)
+        if lease is not None:
             lease.revoked = True; lease.ready_event.set()
-            with contextlib.suppress(OSError):
-                lease.ctl_sock_path.unlink(missing_ok=True); lease.ctl_sock_path.with_suffix(".err").unlink(missing_ok=True)
+            with contextlib.suppress(OSError): lease.ctl_sock_path.unlink(missing_ok=True)
+
 
 def verify_lease_token(app_name: str, auth_header: str) -> KaggleLease:
     """常量时间校验一次性 launch_token；非法返回 403，已撤销返回 410。"""
     from . import web_console
-    app_name, raw = config.validate_app_name(app_name), str(auth_header or "").strip()
-    token, lease = (raw[7:].strip() if raw.lower().startswith("bearer ") else ""), get_lease(app_name)
+    app_name = config.validate_app_name(app_name)
+    raw = str(auth_header or "").strip()
+    token = raw[7:].strip() if raw.lower().startswith("bearer ") else ""
+    lease = get_lease(app_name)
     if lease is None or not token or not hmac.compare_digest(token, lease.token):
         raise web_console.HTTPException(status_code=403, detail="invalid kaggle lease token")
-    if lease.revoked: raise web_console.HTTPException(status_code=410, detail="kaggle lease revoked")
-    lease.last_seen = time.time(); return lease
+    if lease.revoked:
+        raise web_console.HTTPException(status_code=410, detail="kaggle lease revoked")
+    lease.last_seen = time.time()
+    return lease
 
 
 def _ssh_base_opts(lease: KaggleLease) -> list:
@@ -81,16 +108,11 @@ def _ssh_base_opts(lease: KaggleLease) -> list:
 
 def spawn_master_tunnel(app_name: str, cfg: dict, lease: KaggleLease) -> subprocess.Popen:
     """经由回环 WSS 桥建立 OpenSSH ControlMaster 与 127.0.0.1 端口转发。"""
-    err_path = lease.ctl_sock_path.with_suffix(".err")
     with contextlib.suppress(OSError):
-        lease.ctl_sock_path.unlink(missing_ok=True); err_path.unlink(missing_ok=True)
+        lease.ctl_sock_path.unlink(missing_ok=True)
     forward = "127.0.0.1:%d:127.0.0.1:%d" % (int(cfg["local_port"]), int(cfg["remote_port"]))
-    err_fh = err_path.open("wb")
-    try:
-        return subprocess.Popen(["ssh", "-M", "-S", str(lease.ctl_sock_path), "-N", "-L", forward, *_ssh_base_opts(lease),
-                                 "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3", "root@127.0.0.1"], stderr=err_fh)
-    finally:
-        err_fh.close()
+    return subprocess.Popen(["ssh", "-M", "-S", str(lease.ctl_sock_path), "-N", "-L", forward, *_ssh_base_opts(lease),
+                             "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3", "root@127.0.0.1"])
 
 
 def ssh_python(lease: KaggleLease, code: str, timeout: float = 120.0) -> Tuple[int, str]:
@@ -156,51 +178,25 @@ def _upload_and_run_bootstrap(ctx, app_name: str, cfg: dict, lease: KaggleLease,
         ensure_running(ctx, app_name)
 
 
-def ensure_master_tunnel(ctx, app_name: str, cfg: dict, lease: KaggleLease) -> None:
-    """确保 OpenSSH ControlMaster 存活；若 WSS 重连导致旧隧道退出则自动等待新端口并重建。"""
-    from . import session_manager
-    if ctx.tunnel is not None and ctx.tunnel.poll() is None and lease.ctl_sock_path.exists():
-        return
-    session_manager.terminate_tunnel(ctx)
-    if not lease.local_ssh_port:
-        lease.ready_event.wait(25.0)
-    if lease.fatal_error: raise RuntimeError(lease.fatal_error)
-    if lease.revoked or not lease.local_ssh_port:
-        raise RuntimeError("Kaggle 租约已取消或桥接端口未就绪")
-    ctx.tunnel = spawn_master_tunnel(app_name, cfg, lease)
-    ctl_deadline = time.time() + 25.0
-    while not lease.ctl_sock_path.exists():
-        if ctx.tunnel.poll() is not None:
-            err_p = lease.ctl_sock_path.with_suffix(".err")
-            err_txt = err_p.read_text(encoding="utf-8", errors="ignore").strip()[-300:] if err_p.is_file() else ""
-            raise RuntimeError("Kaggle ControlMaster SSH 建立失败 exit=%s%s" % (ctx.tunnel.returncode, (": " + err_txt) if err_txt else ""))
-        if time.time() >= ctl_deadline: raise RuntimeError("Kaggle ControlMaster 控制套接字未就绪")
-        time.sleep(0.3)
-
 def _watchdog_loop(ctx, cfg: dict, lease: KaggleLease, k_sid: int, watchdog_probe_py: str) -> None:
     from . import session_manager
     max_hours = float(cfg.get("max_run_hours") or 4.0)
-    idle_seconds, elapsed_h, failures, heals = 0.0, 0.0, 0, 0
+    idle_seconds, elapsed_h, failures = 0.0, 0.0, 0
     started = last = time.time()
     ctx.log("Kaggle 守护启动: 单次上限 %.2fh | 闲置断电 %sm" % (max_hours, cfg["idle_timeout_min"]))
     while not ctx.stop_event.wait(90) and not session_manager.STOP_ALL.is_set():
         if ctx.tunnel is not None and ctx.tunnel.poll() is not None:
-            heals += 1
-            if heals > MAX_TUNNEL_HEALS:
-                ctx.log("Kaggle 反向隧道连续自愈 %s 次失败，结束守护。" % MAX_TUNNEL_HEALS); return
-            try:
-                ensure_master_tunnel(ctx, ctx.app_name, cfg, lease)
-                ctx.log("Kaggle 反向隧道已重连（第 %s 次自愈）" % heals)
-            except Exception as exc:
-                ctx.log("Kaggle 隧道重连失败 %s/%s: %s" % (heals, MAX_TUNNEL_HEALS, exc)); continue
+            ctx.log("Kaggle 反向隧道已断开，结束守护。")
+            return
         session_manager.update_access_url(ctx, cfg)
         _, out = ssh_python(lease, watchdog_probe_py, timeout=90.0)
         if "GPU_UTIL:" not in out:
             failures += 1
             ctx.log("Kaggle 探针失败 %s/3: %s" % (failures, out[:160]))
-            if failures >= 3: return
+            if failures >= 3:
+                return
             continue
-        failures, heals = 0, 0
+        failures = 0
         val_txt = (out.split("GPU_UTIL:", 1)[1].split() or ["0"])[0]
         try:
             util = int(float(val_txt))
@@ -217,7 +213,7 @@ def _watchdog_loop(ctx, cfg: dict, lease: KaggleLease, k_sid: int, watchdog_prob
         if not auto_stop:
             idle_seconds = 0.0
         elif now - started > min(180, timeout_min * 60):
-            idle_seconds = idle_seconds + delta if (util < 1 and getattr(ctx, "active_jobs", 0) <= 0) else 0.0
+            idle_seconds = idle_seconds + delta if util < 1 else 0.0
         wk = kaggle_cli.get_weekly_usage(now=now)
         idle_txt = ("闲置 %sm/%sm" % (int(idle_seconds) // 60, timeout_min)) if auto_stop else "闲置关机已关"
         msg = "GPU %s%% | %s | 本次 %.2fh/%.1fh (周 %.1f/%.0fh)" % (util, idle_txt, elapsed_h, max_hours, wk["used_hours"], wk["limit_hours"])
@@ -258,17 +254,20 @@ def run_kaggle_lifecycle(ctx, app_name: str, cfg: dict, ensure_running, watchdog
                 next_poll = time.time() + 20
                 kst = kaggle_cli.kernel_status(kernel_ref)
                 ctx.last_message = "等待 Kaggle 容器就绪 (status=%s)" % kst
-                if kst in {"error", "complete"}:
-                    tail = kaggle_cli.kernel_output_tail(kernel_ref)
-                    raise RuntimeError("Kaggle Kernel 提前结束 (status=%s): %s%s" % (kst, kernel_ref, ("\n" + tail) if tail else ""))
-        if lease.fatal_error:
-            raise RuntimeError(lease.fatal_error)
+                if kst == "error":
+                    raise RuntimeError("Kaggle Kernel 执行异常 (status=error): " + kernel_ref)
         if lease.revoked or not lease.local_ssh_port:
             raise RuntimeError("Kaggle 租约已取消或桥接端口未就绪")
         ctx.log("[3/4] 建立 OpenSSH ControlMaster 隧道与远端引导...")
-        ensure_master_tunnel(ctx, app_name, cfg, lease)
+        ctx.tunnel = spawn_master_tunnel(app_name, cfg, lease)
+        ctl_deadline = time.time() + 25.0
+        while not lease.ctl_sock_path.exists():
+            if ctx.tunnel.poll() is not None:
+                raise RuntimeError("Kaggle ControlMaster SSH 建立失败 exit=" + str(ctx.tunnel.returncode))
+            if time.time() >= ctl_deadline:
+                raise RuntimeError("Kaggle ControlMaster 控制套接字未就绪")
+            time.sleep(0.3)
         _upload_and_run_bootstrap(ctx, app_name, cfg, lease, ensure_running)
-        ensure_master_tunnel(ctx, app_name, cfg, lease)
         ctx.status, ctx.last_message = "running", "Kaggle 免费服务运行中"
         session_manager.update_access_url(ctx, cfg)
         ctx.log("[4/4] Kaggle 隧道就绪（本地 127.0.0.1:%s -> 远端 %s）" % (cfg["local_port"], cfg["remote_port"]))
@@ -287,52 +286,59 @@ def run_kaggle_lifecycle(ctx, app_name: str, cfg: dict, ensure_running, watchdog
 
 def register_routes(app) -> None:
     """在 FastAPI 实例上挂载 Kaggle 租约校验与反向 WebSocket 隧道桥接路由。"""
-    from . import auth_web, session_manager
+    from . import auth_web
 
     @app.post("/api/kaggle/lease/{app_name}")
     def api_kaggle_lease(app_name: str, request: Request):
-        lease = verify_lease_token(app_name, auth_web._header(request, "authorization"))
-        diag, fails_s = auth_web._header(request, "x-cryo-diag").strip()[:220], auth_web._header(request, "x-cryo-bridge-fails").strip()
-        if diag and diag != lease.last_diag:
-            lease.last_diag = diag
-            if (ctx := session_manager.SESSION_REGISTRY.get(lease.app_name)) is not None: ctx.log("[Kaggle 容器回传] " + diag)
-        if fails_s.isdigit() and int(fails_s) >= 3 and diag.startswith("wss_err=HTTP/1."):
-            lease.fatal_error = "Kaggle 容器 HTTP 已连通，但 WSS 升级被反代拒绝 (%s)；请为反代配置 proxy_http_version 1.1、Upgrade 与 Connection \"upgrade\"" % diag[8:]
-            lease.ready_event.set()
+        verify_lease_token(app_name, auth_web._header(request, "authorization"))
         return {"status": "ok"}
 
-    if not hasattr(app, "websocket"): return
+    if not hasattr(app, "websocket"):
+        return
 
     @app.websocket("/api/kaggle/bridge/{app_name}")
     async def ws_kaggle_bridge(websocket: WebSocket, app_name: str):
-        try: lease = verify_lease_token(app_name, websocket.headers.get("authorization", ""))
+        try:
+            lease = verify_lease_token(app_name, websocket.headers.get("authorization", ""))
         except Exception as exc:
-            await websocket.close(code=4410 if getattr(exc, "status_code", 403) == 410 else 4403); return
+            code = getattr(exc, "status_code", 403)
+            await websocket.close(code=4410 if code == 410 else 4403)
+            return
         await websocket.accept()
-        accepted, holder = asyncio.Event(), {}
+        accepted = asyncio.Event()
+        holder: Dict[str, object] = {}
+
         async def _on_tcp(reader, writer):
-            if accepted.is_set(): writer.close(); return
-            holder["r"], holder["w"] = reader, writer; accepted.set()
+            if accepted.is_set():
+                writer.close(); return
+            holder["r"], holder["w"] = reader, writer
+            accepted.set()
+
         server = await asyncio.start_server(_on_tcp, "127.0.0.1", 0)
-        my_port = int(server.sockets[0].getsockname()[1])
-        lease.local_ssh_port = my_port; lease.ready_event.set()
+        lease.local_ssh_port = int(server.sockets[0].getsockname()[1])
+        lease.ready_event.set()
         try:
             await asyncio.wait_for(accepted.wait(), timeout=60.0)
             reader, writer = holder["r"], holder["w"]
+
             async def tcp_to_ws():
                 while not lease.revoked:
-                    if not (data := await reader.read(16384)): break
+                    data = await reader.read(16384)
+                    if not data: break
                     await websocket.send_bytes(data)
+
             async def ws_to_tcp():
                 while not lease.revoked:
-                    if not (data := await websocket.receive_bytes()): break
+                    data = await websocket.receive_bytes()
+                    if not data: break
                     writer.write(data); await writer.drain()
-            _, pending = await asyncio.wait({asyncio.create_task(tcp_to_ws()), asyncio.create_task(ws_to_tcp())}, return_when=asyncio.FIRST_COMPLETED)
+
+            _, pending = await asyncio.wait({asyncio.create_task(tcp_to_ws()), asyncio.create_task(ws_to_tcp())},
+                                            return_when=asyncio.FIRST_COMPLETED)
             for p in pending: p.cancel()
-        except Exception: pass
+        except Exception:
+            pass
         finally:
-            if lease.local_ssh_port == my_port and not lease.revoked and not lease.fatal_error:
-                lease.local_ssh_port = 0; lease.ready_event.clear()
             if "w" in holder:
                 with contextlib.suppress(Exception): holder["w"].close()
             server.close()

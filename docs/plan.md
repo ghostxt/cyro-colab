@@ -154,7 +154,6 @@ cryo-colab/
 │   ├── user_store.py           # 模块 8：SQLite 多用户认证、登出吊销、双桶限流与 CU 估算账本
 │   ├── auth_page.py            # 模块 9：独立登录页与多用户/CU 账本弹窗（纯 DOM API）
 │   ├── auth_web.py             # 模块 10：认证/用户路由、CRYO_ROOT_PATH 与安全响应头中间件
-│   ├── job_gateway.py          # 模块 11：Colab / Kaggle 统一通用异步任务网关（auth.db + 本地落盘）
 │   └── cli.py                  # import/up/down/drive/status/delete/passwd/users/web 命令分发
 └── tests/
     ├── _helpers.py             # 共享临时目录/假响应夹具
@@ -178,7 +177,7 @@ cryo-colab/
 | `cryo_colab/colab_cli.py` | `colab_bin`、`run_stream`、`run_visible`、`capture_colab`、`cached_capture`、`invalidate_snapshots`、`parse_active_sessions`、`session_alive`、`parse_usage`、`BACKEND_503_RE`、`is_backend_unavailable` | 只负责拼装本机 `colab` 子进程并解析文本输出；`run_stream` 逐行 tee 实时透传与 `on_output` 回调，非零退出附输出尾部；重试以 `retry_on`/`retries`/`backoff`/`abort` 参数由调用方显式传入；`sessions`/`usage` 带 30s TTL 快照，避免 HTTP 线程被阻塞；不做生命周期决策。 |
 | `cryo_colab/notebook_parser.py` | `fetch_notebook`、`_split_chain`、`_shell_line`、`_extract_dl_entry`、`_extract_hf_entry`、`parse_ipynb_static`、`parse_ipynb_llm` | 模块 1：把 notebook shell 单元静态转换为应用配置，可选 LLM 校正并回退。 |
 | `cryo_colab/remote_bootstrap.py` | `resolve_llamacpp_urls`、`_llama_setup_lines`、`_cloudflared_tunnel_lines`、`_new_heredoc_tag`、`generate_remote_bootstrap`、`boot_probe_code`、`BOOT_PROBE` | 模块 2：生成远端脚本——Drive 工作区缓存还原/回写、模型 Drive 缓存命中、venv/构建、真实端口就绪校验、`/content/.boot_stage` 阶段标记、cloudflared 隧道与等待式探针。 |
-| `cryo_colab/session_manager.py` | `SessionContext`、`SESSION_LOCK`、`SESSION_REGISTRY`、`STOP_ALL`、`get_or_create_context`、`ssh_identity`、`port_free`、`terminate_tunnel`、`spawn_ssh_tunnel`、`safe_stop_session`、`stop_everything`、`extract_trycloudflare_url`、`update_access_url`、`_ensure_running`、`keepalive_and_watchdog`、`launch_app`、`request_stop`、`destroy_app`、`NEW_503_BACKOFF_S` | 模块 3：每应用会话状态（含 `drive_auth_url`/`stage`）、访问地址、隧道进程与断线自愈、按真实耗时计闲置的看门狗、余额闸门与失败回收；`SessionContext.log()` 维护有界 400 行启动日志（Web 控制台可见）；`colab new` 命中后端 503 时默认将内层 `COLAB_CLI_ASSIGN_RETRIES` 设为 `0`（允许外部环境变量覆盖），并按应用配置 `new_503_retries`（`0..5`，Colab 默认 `2`）与 `NEW_503_BACKOFF_S`（15/30/45s）由外层统一退避重试；`destroy_app` 提供不等心跳的强制销毁（`wait=False` 时后台线程跑 `colab stop`）。 |
+| `cryo_colab/session_manager.py` | `SessionContext`、`SESSION_LOCK`、`SESSION_REGISTRY`、`STOP_ALL`、`get_or_create_context`、`ssh_identity`、`port_free`、`terminate_tunnel`、`spawn_ssh_tunnel`、`safe_stop_session`、`stop_everything`、`extract_trycloudflare_url`、`update_access_url`、`_ensure_running`、`keepalive_and_watchdog`、`launch_app`、`request_stop`、`destroy_app`、`NEW_503_BACKOFF_S` | 模块 3：每应用会话状态（含 `drive_auth_url`/`stage`）、访问地址、隧道进程与断线自愈、按真实耗时计闲置的看门狗、余额闸门与失败回收；`SessionContext.log()` 维护有界 400 行启动日志（Web 控制台可见）；`colab new` 命中后端 503 时按 `NEW_503_BACKOFF_S` 退避重试 3 次；`destroy_app` 提供不等心跳的强制销毁（`wait=False` 时后台线程跑 `colab stop`）。 |
 | `cryo_colab/ssh_tunnel.py` | `ssh_identity`、`port_free` | SSH 隧道原语：ed25519/ecdsa 密钥选择/生成与本地端口探测；经 `session_manager` 重导出保持 patch 兼容，隧道进程组装仍在 `session_manager.spawn_ssh_tunnel`。 |
 | `cryo_colab/drive_mount.py` | `DriveMount`、`begin`、`finish`、`get`、`clear_all`、`try_rclone_mount`、`ensure_drive_mounted`、`mount_phase`、`verify_mounted`、`AUTH_URL_RE` | 模块 5：优先用本机 `colab-cli` 短期 `drive.file` 令牌在远端通过 `rclone` 无头挂载 `/content/drive/MyDrive`；不可用时回退 `colab drivemount` 子进程两阶段授权；失败/超时只降级为无缓存流程。 |
 | `cryo_colab/bootstrap_runner.py` | `run`、`_launch`、`_launch_code`、`_stage_of`、`_progress_of`、`KERNEL_BOOT_TIMEOUT_S`、`PROBE_TIMEOUT_S`、`LAUNCH_ATTEMPTS`、`LAUNCH_BASH` | 模块 6：上传并后台启动 bootstrap。首次 `colab exec` 要顺带拉起 Jupyter 内核，实测可超 120s，所以给 300s 预算并允许重试一次；`mkdir /content/.boot_lock` 保证重试不会把同一份脚本起两遍；轮询预算 = `ready_timeout_sec + 300`（不再用无上限的 1 小时），并同步阶段名与 timeline 进度到 `ctx.stage`/`last_message`，阶段迁移与就绪事件写入 `ctx.log()` 启动日志。 |
@@ -188,7 +187,6 @@ cryo-colab/
 | `cryo_colab/user_store.py` | `AUTH_DB_PATH`、`ensure_initialized`、`create_user`、`authenticate`、`issue_session`、`revoke_session`、`verify_session`、`record_cu_delta` | 模块 8：SQLite WAL 多用户与 `scrypt` 哈希、`revoked_sessions` 服务端登出吊销、`(IP, 用户名)` 与单 IP 喷洒双桶防爆破、会话级 CU 估算账本与配额检查。 |
 | `cryo_colab/auth_page.py` | `render_login_page`、`render_auth_overlay` | 模块 9：未认证独立登录页与已登录用户/CU 账本浮层模板（纯 DOM API，相对路径）。 |
 | `cryo_colab/auth_web.py` | `COOKIE_NAME`、`authenticate_request`、`require_auth`、`RootPathMiddleware`、`api_login`、`api_logout`、`api_change_password`、`api_list_users` | 模块 10：登录/登出/改密/用户管理路由、`CRYO_ROOT_PATH`/`X-Forwarded-Prefix` 前缀适配与安全响应头（防点击劫持/HSTS/nosniff/no-store）注入。 |
-| `cryo_colab/job_gateway.py` | `api_submit_job`、`api_list_jobs`、`api_get_job`、`api_get_job_result`、`api_cancel_job`、`reconcile_interrupted_jobs`、`purge_spool`、`register_routes` | 模块 11：Colab 与 Kaggle 统一通用异步任务网关，`auth.db` 持久化元数据、本地落盘透传任意二进制与 JSON 载荷、单应用串行并发 1、按需冷启动与 `after=keep|stop` 收尾回收。 |
 | `cryo_colab/cli.py` | `cli_import`、`cli_drive`、`cli_destroy`、`cli_delete`、`cli_status`、`cli_passwd`、`cli_users`、`main` | 解析 `import`/`up`/`down`/`destroy`/`drive`/`status`/`delete`/`passwd`/`users`/`web` 参数并委托对应模块，维护退出码约定。 |
 
 ### 5.3 pyproject.toml
@@ -475,8 +473,6 @@ _OWNER_MODULES = (
     cryo_colab.auth_page,
     cryo_colab.kaggle_cli,
     cryo_colab.kaggle_bridge,
-    cryo_colab.job_gateway,
-    cryo_colab.env_loader,
 )
 _EXTRA_PRIVATE_EXPORTS = {"_STOPPING", "_lifespan", "_thread_launch"}
 _OWNERS = {}

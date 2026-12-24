@@ -134,21 +134,6 @@ class DriveRcloneAutoMountTests(CryoTestCase):
                          "'--low-level-retries', '3'", "'--retries', '3'"):
                 self.assertIn(flag, code)
 
-    def test_rclone_mount_avoids_apt_fuse3_removal_and_uses_tmp_mount_symlink(self):
-        code = drive_mount._rclone_mount_code_from_remote({"token": '{"access_token":"a","refresh_token":"r"}'})
-        compile(code, "<rclone_mount>", "exec")
-        self.assertNotIn("fuse3", code)
-        self.assertNotIn("apt-get install -y -qq rclone", code)
-        for token in (
-            "shutil.which('fusermount')",
-            "https://downloads.rclone.org/rclone-current-linux-amd64.zip",
-            "https://github.com/rclone/rclone/releases/latest/download/rclone-current-linux-amd64.zip",
-            "/usr/local/bin/rclone",
-            "/tmp/cryo-gdrive",
-            "os.symlink(real_mp, mp)",
-        ):
-            self.assertIn(token, code, token)
-
 
 if __name__ == "__main__":
     unittest.main()

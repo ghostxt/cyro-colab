@@ -7,10 +7,6 @@ try/except ImportError 安全导入：缺失时对应模块名置为 None，落�
 """
 from __future__ import annotations
 
-from . import env_loader
-
-env_loader.autoload_dotenv()
-
 from . import colab_cli, config
 from .colab_cli import (
     OS_ERROR_EXIT,
@@ -18,6 +14,7 @@ from .colab_cli import (
     cached_capture,
     capture_colab,
     colab_bin,
+    colab_python,
     invalidate_snapshots,
     parse_active_sessions,
     parse_usage,
@@ -96,6 +93,7 @@ _COLAB_CLI_EXPORTS = (
     "cached_capture",
     "capture_colab",
     "colab_bin",
+    "colab_python",
     "invalidate_snapshots",
     "parse_active_sessions",
     "parse_usage",
@@ -250,13 +248,21 @@ except ImportError:  # pragma: no cover - 拆分推进期间下游模块可能�
 else:
     _CLI_EXPORTS = ("cli_delete", "cli_destroy", "cli_drive", "cli_import", "cli_passwd", "cli_status", "cli_users", "main")
 
-from . import auth_page, auth_web, bootstrap_runner, drive_mount, job_gateway, kaggle_bridge, kaggle_cli, user_store, web_page
+<<<<<<< HEAD
+from . import auth_page, auth_web, bootstrap_runner, colab_public_api, drive_mount, job_gateway, kaggle_bridge, kaggle_cli, user_store, web_page
+=======
+from . import auth_page, auth_web, bootstrap_runner, drive_mount, kaggle_bridge, kaggle_cli, user_store, web_page
+>>>>>>> parent of f664b5b (feat: 新增异步任务网关、.env 自动加载与可配置 503 重试策略)
 from .drive_mount import DriveMount, ensure_drive_mounted, mount_phase, verify_mounted
-from .env_loader import load_dotenv
 from .web_page import PAGE as PAGE_TEMPLATE
 
-__all__ = ["colab_cli", "config", "env_loader", "load_dotenv", *_CONFIG_EXPORTS, *_COLAB_CLI_EXPORTS,
+<<<<<<< HEAD
+__all__ = ["colab_cli", "colab_public_api", "config", "env_loader", "load_dotenv", *_CONFIG_EXPORTS, *_COLAB_CLI_EXPORTS,
            "auth_page", "auth_web", "bootstrap_runner", "drive_mount", "job_gateway", "kaggle_bridge", "kaggle_cli", "user_store", "web_page",
+=======
+__all__ = ["colab_cli", "config", *_CONFIG_EXPORTS, *_COLAB_CLI_EXPORTS,
+           "auth_page", "auth_web", "bootstrap_runner", "drive_mount", "kaggle_bridge", "kaggle_cli", "user_store", "web_page",
+>>>>>>> parent of f664b5b (feat: 新增异步任务网关、.env 自动加载与可配置 503 重试策略)
            "DriveMount", "ensure_drive_mounted", "mount_phase", "verify_mounted", "PAGE_TEMPLATE"]
 if notebook_parser is not None:
     __all__ += ["notebook_parser", *_NOTEBOOK_EXPORTS]
